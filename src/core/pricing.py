@@ -46,6 +46,9 @@ class ModelPricing:
     cached_input_price: float = 0.0
 
 
+CACHE_WRITE_30M_MULTIPLIER: Final[float] = 1.25
+CACHE_WRITE_12H_MULTIPLIER: Final[float] = 2.5
+
 # 'Standard' ティアに基づく料金テーブル（不変マッピング）
 PRICING_TABLE: Final[MappingProxyType[str, ModelPricing]] = MappingProxyType(
     {
@@ -80,23 +83,37 @@ class CostCalculator:
 
         try:
             # We expect a StreamUsage object which has our defined keys
-            prompt_tokens = getattr(usage_event, "input_tokens", 0)
-            completion_tokens = getattr(usage_event, "output_tokens", 0)
-            cached_tokens = getattr(usage_event, "cached_tokens", 0)
+            prompt_tokens = getattr(usage_event, "input_tokens", 0) or 0
+            completion_tokens = getattr(usage_event, "output_tokens", 0) or 0
+            cached_tokens = getattr(usage_event, "cached_tokens", 0) or 0
+            cache_write_total = getattr(usage_event, "cache_write_tokens", 0) or 0
+            cache_write_30m = getattr(usage_event, "cache_write_30m_tokens", 0) or 0
+            cache_write_12h = getattr(usage_event, "cache_write_12h_tokens", 0) or 0
+
+            if cache_write_30m == 0 and cache_write_12h == 0 and cache_write_total > 0:
+                cache_write_30m = cache_write_total
+            effective_write_total = cache_write_30m + cache_write_12h
 
             pricing = PRICING_TABLE.get(model_name)
             if not pricing:
                 return f"Cost: Unknown Model ({model_name})"
 
-            # Prevent double charging for cached tokens
-            uncached_prompt_tokens = max(0, prompt_tokens - cached_tokens)
+            # Prevent double charging for cached reads and cache writes
+            uncached_prompt_tokens = max(0, prompt_tokens - cached_tokens - effective_write_total)
 
             cost = (
                 (uncached_prompt_tokens / 1_000_000) * pricing.input_price
                 + (cached_tokens / 1_000_000) * pricing.cached_input_price
+                + (cache_write_30m / 1_000_000) * (pricing.input_price * CACHE_WRITE_30M_MULTIPLIER)
+                + (cache_write_12h / 1_000_000) * (pricing.input_price * CACHE_WRITE_12H_MULTIPLIER)
                 + (completion_tokens / 1_000_000) * pricing.output_price
             )
 
+            if effective_write_total > 0:
+                return (
+                    f"Cost: ${cost:.5f} | In: {prompt_tokens} "
+                    f"(Cache: {cached_tokens}, Write: {effective_write_total}) | Out: {completion_tokens}"
+                )
             return f"Cost: ${cost:.5f} | In: {prompt_tokens} (Cache: {cached_tokens}) | Out: {completion_tokens}"
 
         except AttributeError:

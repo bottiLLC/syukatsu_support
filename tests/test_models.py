@@ -22,8 +22,10 @@ from src.models import (
     FileSearchTool,
     InputFileContent,
     InputMessage,
+    InputTextContent,
     ResponseRequestPayload,
     StreamTextDelta,
+    StreamUsage,
     UserConfig,
     ViewMode,
 )
@@ -185,3 +187,47 @@ def test_max_output_tokens_default_and_serialization() -> None:
     dumped = payload.model_dump(exclude_none=True, by_alias=True)
     assert "max_output_tokens" in dumped
     assert dumped["max_output_tokens"] == 200_000
+
+
+def test_developer_role_message_serialization() -> None:
+    """developer ロールメッセージが正しく検証・シリアライズされることを検証します。"""
+    msg = InputMessage(
+        role="developer",
+        content=[InputTextContent(text="system rules")],
+    )
+    payload = ResponseRequestPayload(
+        model="gpt-6.2-sol",
+        input=[msg, InputMessage(role="user", content=[InputTextContent(text="query")])],
+    )
+    dumped = payload.model_dump(exclude_none=True, by_alias=True)
+    assert "instructions" not in dumped
+    assert dumped["input"][0]["role"] == "developer"
+    assert dumped["input"][0]["content"][0]["text"] == "system rules"
+
+
+def test_developer_role_rejects_file_content() -> None:
+    """developer ロールに InputFileContent を指定すると ValidationError となることを検証します。"""
+    with pytest.raises(ValidationError, match="developer ロールのメッセージにはファイルコンテンツを含められません"):
+        InputMessage(
+            role="developer",
+            content=[InputFileContent(file_id="file-1")],
+        )
+
+
+def test_response_request_payload_forbids_instructions() -> None:
+    """instructions 引数が廃止され extra='forbid' で拒否されることを検証します。"""
+    with pytest.raises(ValidationError):
+        ResponseRequestPayload(
+            model="gpt-6.2-sol",
+            input="Test",
+            instructions="legacy",  # type: ignore[call-arg]
+        )
+
+
+def test_stream_usage_cache_write_defaults() -> None:
+    """StreamUsage のキャッシュ書き込みフィールドがデフォルト 0 であることを検証します。"""
+    usage = StreamUsage()
+    assert usage.cached_tokens == 0
+    assert usage.cache_write_tokens == 0
+    assert usage.cache_write_30m_tokens == 0
+    assert usage.cache_write_12h_tokens == 0

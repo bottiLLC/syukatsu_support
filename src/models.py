@@ -120,8 +120,15 @@ class InputMessage(BaseModel):
     """会話メッセージ入力（ロールとコンテンツ）を表すスキーマ。"""
 
     model_config = ConfigDict(extra="forbid")
-    role: Literal["user", "assistant"]
+    role: Literal["developer", "user", "assistant"]
     content: list[InputTextContent | InputFileContent]
+
+    @model_validator(mode="after")
+    def validate_developer_content(self) -> Self:
+        """developer ロールにはテキストコンテンツのみ許可することを検証します。"""
+        if self.role == "developer" and any(isinstance(c, InputFileContent) for c in self.content):
+            raise ValueError("developer ロールのメッセージにはファイルコンテンツを含められません。")
+        return self
 
 
 class FileSearchTool(BaseModel):
@@ -178,7 +185,6 @@ class ResponseRequestPayload(BaseModel):
 
     model: str
     input: list[InputMessage] | str
-    instructions: str | None = None
     reasoning: ReasoningOptions | None = None
     tools: list[FileSearchTool] | None = None
     previous_response_id: str | None = None
@@ -237,6 +243,9 @@ class StreamUsage(BaseModel):
     output_tokens: int = 0
     total_tokens: int = 0
     cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_write_30m_tokens: int = 0
+    cache_write_12h_tokens: int = 0
 
 
 class StreamError(BaseModel):

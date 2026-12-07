@@ -46,6 +46,23 @@ from src.models import (
 log = structlog.get_logger()
 
 
+def _get_field(obj: Any, key: str) -> Any:
+    """オブジェクト属性または辞書キーから値を安全に取得します。"""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _get_int_field(obj: Any, key: str) -> int:
+    """オブジェクト属性または辞書キーから整数値を安全に取得します。"""
+    val = _get_field(obj, key)
+    if val is None:
+        return 0
+    return int(val)
+
+
 class OpenAIClient:
     """OpenAI の非同期クライアントをラップし、Responses API と RAG の機能を提供します。"""
 
@@ -134,20 +151,31 @@ class OpenAIClient:
             if not usage_obj:
                 return None
 
-            input_tokens = getattr(usage_obj, "input_tokens", 0)
-            output_tokens = getattr(usage_obj, "output_tokens", 0)
-            total_tokens = getattr(usage_obj, "total_tokens", 0)
+            input_tokens = _get_int_field(usage_obj, "input_tokens")
+            output_tokens = _get_int_field(usage_obj, "output_tokens")
+            total_tokens = _get_int_field(usage_obj, "total_tokens")
 
-            cached_tokens = 0
-            input_details = getattr(usage_obj, "input_tokens_details", None)
-            if input_details:
-                cached_tokens = getattr(input_details, "cached_tokens", 0)
+            input_details = _get_field(usage_obj, "input_tokens_details")
+            cached_tokens = _get_int_field(input_details, "cached_tokens")
+            cache_write_tokens = _get_int_field(input_details, "cache_write_tokens")
+
+            write_details = _get_field(input_details, "cache_write_tokens_details")
+            cache_write_30m_tokens = _get_int_field(write_details, "ttl_30m_tokens")
+            cache_write_12h_tokens = _get_int_field(write_details, "ttl_12h_tokens")
+
+            if cache_write_tokens > 0 and cache_write_30m_tokens == 0 and cache_write_12h_tokens == 0:
+                cache_write_30m_tokens = cache_write_tokens
+            elif cache_write_tokens == 0 and (cache_write_30m_tokens + cache_write_12h_tokens) > 0:
+                cache_write_tokens = cache_write_30m_tokens + cache_write_12h_tokens
 
             return StreamUsage(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 total_tokens=total_tokens,
                 cached_tokens=cached_tokens,
+                cache_write_tokens=cache_write_tokens,
+                cache_write_30m_tokens=cache_write_30m_tokens,
+                cache_write_12h_tokens=cache_write_12h_tokens,
             )
 
         elif event_type == "error":

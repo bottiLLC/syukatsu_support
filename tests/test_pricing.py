@@ -17,7 +17,8 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from src.core.pricing import PRICING_TABLE, ModelPricing
+from src.core.pricing import PRICING_TABLE, CostCalculator, ModelPricing
+from src.models import StreamUsage
 
 # --- Test Cases: ModelPricing Dataclass ---
 
@@ -117,3 +118,48 @@ class TestPricingTable:
             # (Not strict for all future models, but true for current ones)
             if "pro" not in name:
                 assert p.output_price >= p.input_price
+
+
+class TestCostCalculator:
+    def test_calculate_standard_and_cached_read_only(self) -> None:
+        """通常入力 + キャッシュ読込 + 出力の基本コスト計算を検証します。"""
+        # gpt-6.2-sol: input=2.0, cached=0.1, output=10.0
+        usage = StreamUsage(input_tokens=10_000, cached_tokens=8_000, output_tokens=1_000)
+        res = CostCalculator.calculate("gpt-6.2-sol", usage)
+        # uncached = 2000 * 2.0/1M = 0.00400
+        # cached = 8000 * 0.1/1M = 0.00080
+        # output = 1000 * 10.0/1M = 0.01000 -> total = 0.01480
+        assert res == "Cost: $0.01480 | In: 10000 (Cache: 8000) | Out: 1000"
+
+    def test_calculate_with_30m_and_12h_cache_writes(self) -> None:
+        """30m (1.25x) および 12h (2.5x) のキャッシュ書き込み課金と二重課金防止を検証します。"""
+        # gpt-6.2-sol: input=2.0, cached=0.1, output=10.0
+        # ordinary = 12000 - 4000 - (3000 + 4000) = 1000
+        usage = StreamUsage(
+            input_tokens=12_000,
+            cached_tokens=4_000,
+            cache_write_tokens=7_000,
+            cache_write_30m_tokens=3_000,
+            cache_write_12h_tokens=4_000,
+            output_tokens=500,
+        )
+        res = CostCalculator.calculate("gpt-6.2-sol", usage)
+        # ordinary: 1000 * 2.0 / 1M = 0.00200
+        # cached:   4000 * 0.1 / 1M = 0.00040
+        # 30m w:    3000 * (2.0 * 1.25) / 1M = 0.00750
+        # 12h w:    4000 * (2.0 * 2.5) / 1M  = 0.02000
+        # output:    500 * 10.0 / 1M = 0.00500
+        # total = 0.03490
+        assert res == "Cost: $0.03490 | In: 12000 (Cache: 4000, Write: 7000) | Out: 500"
+
+    def test_calculate_cache_write_total_fallback_to_30m(self) -> None:
+        """cache_write_tokens のみ指定された場合に 30m (1.25x) として計算されることを検証します。"""
+        usage = StreamUsage(
+            input_tokens=4_000,
+            cached_tokens=0,
+            cache_write_tokens=4_000,
+            output_tokens=0,
+        )
+        res = CostCalculator.calculate("gpt-6.2-sol", usage)
+        # 4000 * (2.0 * 1.25) / 1M = 0.01000
+        assert res == "Cost: $0.01000 | In: 4000 (Cache: 0, Write: 4000) | Out: 0"

@@ -45,6 +45,58 @@ DialogCallback = Callable[[str, str], Awaitable[None] | None]
 VectorStoresCallback = Callable[[list[str]], Awaitable[None] | None]
 
 
+def build_input_messages(
+    user_input: str,
+    system_prompt: str,
+    *,
+    prev_response_id: str | None,
+    last_sent_developer_prompt: str | None,
+    file_id: str | None = None,
+    sent_file_ids: frozenset[str] = frozenset(),
+) -> tuple[list[InputMessage], str | None, str | None]:
+    """Prompt Caching 最適化のため developer ロールと重複抑止付き入力メッセージ配列を構築します。
+
+    Args:
+        user_input: ユーザーの入力テキスト
+        system_prompt: 選択中または編集されたシステムプロンプト
+        prev_response_id: 前回ターンのレスポンスID（初回ターンは None）
+        last_sent_developer_prompt: 現在の会話チェーンで最後に送信した developer プロンプト
+        file_id: 直接分析時に添付する OpenAI File ID
+        sent_file_ids: 現在の会話チェーンで送信済みの File ID 集合
+
+    Returns:
+        tuple[list[InputMessage], str | None, str | None]:
+            構築されたメッセージリスト、今回送信した developer プロンプト（未送信時は None）、
+            および今回添付した File ID（未添付時は None）
+    """
+    messages: list[InputMessage] = []
+    normalized_prompt = system_prompt.strip()
+    sent_developer_prompt: str | None = None
+    attached_file_id: str | None = None
+
+    should_send_developer = bool(normalized_prompt) and (
+        prev_response_id is None or normalized_prompt != last_sent_developer_prompt
+    )
+    if should_send_developer:
+        messages.append(
+            InputMessage(
+                role="developer",
+                content=[InputTextContent(type="input_text", text=normalized_prompt)],
+            )
+        )
+        sent_developer_prompt = normalized_prompt
+
+    should_attach_file = bool(file_id) and (prev_response_id is None or file_id not in sent_file_ids)
+    user_contents: list[InputTextContent | InputFileContent] = []
+    if should_attach_file and file_id is not None:
+        user_contents.append(InputFileContent(type="input_file", file_id=file_id))
+        attached_file_id = file_id
+    user_contents.append(InputTextContent(type="input_text", text=user_input))
+    messages.append(InputMessage(role="user", content=user_contents))
+
+    return messages, sent_developer_prompt, attached_file_id
+
+
 class AppState:
     """アプリケーションのグローバルな状態とすべてのユースケース（機能）を管理するクラス。"""
 
@@ -56,6 +108,8 @@ class AppState:
         self.status_message: str = "待機中"
         self.cost_info: str = "Cost: $0.00000"
         self._uploaded_file_cache: dict[str, str] = {}
+        self._last_sent_developer_prompt: str | None = None
+        self._sent_file_ids: set[str] = set()
 
         # --- Prompt Management ---
         self.prompt_manager: PromptManager = PromptManager()
@@ -188,6 +242,8 @@ class AppState:
     async def clear_context(self) -> None:
         """会話コンテキストIDおよびログ表示を消去して初期状態に復帰します。"""
         self.config.last_response_id = None
+        self._last_sent_developer_prompt = None
+        self._sent_file_ids.clear()
         self.cost_info = "Cost: $0.00000"
         self.status_message = "コンテキストを消去しました。"
         if self.on_clear_text:
@@ -263,8 +319,9 @@ class AppState:
             vs_id = vs_val.split("(")[-1].strip(")") if "(" in vs_val else vs_val
             tools = [FileSearchTool(type="file_search", vector_store_ids=[vs_id])]
 
-        # 2. リクエスト入力の構築 (PDF直接添付またはテキスト)
-        req_input: list[InputMessage] | str = user_input
+        # 2. リクエスト入力の構築 (PDF直接添付またはテキスト、developerロール最適化)
+        prev_id = self.config.last_response_id if self.config.last_response_id != "None" else None
+        file_id: str | None = None
 
         if not use_rag and self.config.active_pdf_path:
             pdf_path = Path(self.config.active_pdf_path)
@@ -294,15 +351,14 @@ class AppState:
                     await self._notify()
                     return
 
-            req_input = [
-                InputMessage(
-                    role="user",
-                    content=[
-                        InputFileContent(type="input_file", file_id=file_id),
-                        InputTextContent(type="input_text", text=user_input),
-                    ],
-                )
-            ]
+        req_input, sent_developer_prompt, attached_file_id = build_input_messages(
+            user_input,
+            system_prompt,
+            prev_response_id=prev_id,
+            last_sent_developer_prompt=self._last_sent_developer_prompt,
+            file_id=file_id,
+            sent_file_ids=frozenset(self._sent_file_ids),
+        )
 
         self.is_processing = True
         self.status_message = f"{self.config.model} ({self.config.reasoning_effort}) で分析中..."
@@ -313,13 +369,10 @@ class AppState:
             timestamp = datetime.now(UTC).astimezone().strftime("%H:%M")
             await self._notify_text(f"\n[USER] {timestamp}\n{user_input}\n", "user")
 
-        prev_id = self.config.last_response_id if self.config.last_response_id != "None" else None
-
         try:
             payload = ResponseRequestPayload(
                 model=self.config.model,
                 input=req_input,
-                instructions=system_prompt,
                 reasoning=ReasoningOptions(effort=self.config.reasoning_effort),
                 previous_response_id=prev_id,
                 tools=tools,
@@ -339,6 +392,10 @@ class AppState:
                     await self._notify_text(event.delta, "ai")
                 elif isinstance(event, StreamResponseCreated):
                     self.config.last_response_id = event.response_id
+                    if sent_developer_prompt is not None:
+                        self._last_sent_developer_prompt = sent_developer_prompt
+                    if attached_file_id is not None:
+                        self._sent_file_ids.add(attached_file_id)
                     await self._notify()
                 elif isinstance(event, StreamUsage):
                     self.cost_info = CostCalculator.calculate(self.config.model, event)

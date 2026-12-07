@@ -19,7 +19,7 @@ import pytest
 from openai import RateLimitError
 
 from src.infrastructure.openai_client import OpenAIClient
-from src.models import ResponseRequestPayload, StreamResponseCreated, StreamTextDelta
+from src.models import ResponseRequestPayload, StreamResponseCreated, StreamTextDelta, StreamUsage
 
 
 @pytest.mark.asyncio
@@ -89,3 +89,63 @@ async def test_process_reasoning_text_delta() -> None:
     result = client._process_event(event_delta)
     assert isinstance(result, StreamTextDelta)
     assert result.delta == " Thinking..."
+
+
+@pytest.mark.asyncio
+async def test_process_response_completed_with_cache_write_details_object() -> None:
+    """response.completed のオブジェクト形式 usage からキャッシュ書き込み詳細が抽出されることを検証します。"""
+    client = OpenAIClient("test-key")
+
+    write_details = MagicMock()
+    write_details.ttl_30m_tokens = 3000
+    write_details.ttl_12h_tokens = 4000
+
+    input_details = MagicMock()
+    input_details.cached_tokens = 5000
+    input_details.cache_write_tokens = 7000
+    input_details.cache_write_tokens_details = write_details
+
+    usage = MagicMock()
+    usage.input_tokens = 12000
+    usage.output_tokens = 800
+    usage.total_tokens = 12800
+    usage.input_tokens_details = input_details
+
+    event = MagicMock()
+    event.type = "response.completed"
+    event.response.usage = usage
+
+    result = client._process_event(event)
+    assert isinstance(result, StreamUsage)
+    assert result.input_tokens == 12000
+    assert result.output_tokens == 800
+    assert result.total_tokens == 12800
+    assert result.cached_tokens == 5000
+    assert result.cache_write_tokens == 7000
+    assert result.cache_write_30m_tokens == 3000
+    assert result.cache_write_12h_tokens == 4000
+
+
+@pytest.mark.asyncio
+async def test_process_response_completed_with_dict_and_fallback() -> None:
+    """辞書形式 usage および cache_write_tokens のみ存在時の 30m フォールバックを検証します。"""
+    client = OpenAIClient("test-key")
+
+    event = MagicMock()
+    event.type = "response.completed"
+    event.response.usage = {
+        "input_tokens": 2500,
+        "output_tokens": 200,
+        "total_tokens": 2700,
+        "input_tokens_details": {
+            "cached_tokens": 1000,
+            "cache_write_tokens": 1200,
+        },
+    }
+
+    result = client._process_event(event)
+    assert isinstance(result, StreamUsage)
+    assert result.cached_tokens == 1000
+    assert result.cache_write_tokens == 1200
+    assert result.cache_write_30m_tokens == 1200
+    assert result.cache_write_12h_tokens == 0
