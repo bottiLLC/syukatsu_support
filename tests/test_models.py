@@ -32,7 +32,7 @@ from src.models import (
 def test_user_config_defaults() -> None:
     """UserConfig の初期化時デフォルト値が仕様通りであることを検証します。"""
     config = UserConfig()
-    assert config.model == "gpt-6.1-sol"
+    assert config.model == "gpt-6.2-sol"
     assert config.reasoning_effort == "high"
     assert config.use_file_search is False
     assert config.api_key is None
@@ -42,7 +42,7 @@ def test_response_request_payload_normalization() -> None:
     """文字列入力が自動的に InputMessage 構造へ正規化されることを検証します。"""
     # String input should be normalized to InputMessage
     payload = ResponseRequestPayload(
-        model="gpt-6.1-sol",
+        model="gpt-6.2-sol",
         input="Hello World",
     )
     assert isinstance(payload.input, list)
@@ -67,9 +67,9 @@ def test_reasoning_effort_luna_none_allowed() -> None:
     assert payload.reasoning.effort == "none"
 
 
-@pytest.mark.parametrize("disallowed_model", ["gpt-6-astra", "gpt-6.1-sol"])
+@pytest.mark.parametrize("disallowed_model", ["gpt-6.2-astra", "gpt-6.2-sol"])
 def test_reasoning_effort_none_disallowed_for_astra_and_sol(disallowed_model: str) -> None:
-    """gpt-6-astra および gpt-6.1-sol では推論強度 none が禁止されることを検証します。"""
+    """gpt-6.2-astra および gpt-6.2-sol では推論強度 none が禁止されることを検証します。"""
     from src.models import ReasoningOptions
 
     with pytest.raises(ValidationError, match="gpt-6-luna のみ対応しています"):
@@ -85,7 +85,7 @@ def test_reasoning_effort_standard_levels_allowed(effort: str) -> None:
     """max, xhigh, high, medium, low は全モデルで許可されることを検証します。"""
     from src.models import ReasoningOptions
 
-    for model in ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]:
+    for model in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]:
         payload = ResponseRequestPayload(
             model=model,
             input="Test Standard",
@@ -129,7 +129,7 @@ def test_tools_serialization() -> None:
 def test_structured_output_schema_serialization() -> None:
     """Responses API 用の text 設定および JSON Schema が正しくシリアライズされることを検証します。"""
     payload = ResponseRequestPayload(
-        model="gpt-6.1-sol",
+        model="gpt-6.2-sol",
         input="分析依頼",
     )
     dumped = payload.model_dump(exclude_none=True, by_alias=True)
@@ -176,7 +176,7 @@ def test_input_file_content_serialization() -> None:
 def test_max_output_tokens_default_and_serialization() -> None:
     """ResponseRequestPayload の max_output_tokens デフォルト値（約300円換算: 200,000）およびシリアライズを検証します。"""
     payload = ResponseRequestPayload(
-        model="gpt-6.1-sol",
+        model="gpt-6.2-sol",
         input="トークン数制限テスト",
     )
     assert payload.max_output_tokens == AppConfigDefaults.DEFAULT_MAX_OUTPUT_TOKENS

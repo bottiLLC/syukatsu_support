@@ -49,11 +49,13 @@ class ModelPricing:
 # 'Standard' ティアに基づく料金テーブル（不変マッピング）
 PRICING_TABLE: Final[MappingProxyType[str, ModelPricing]] = MappingProxyType(
     {
-        # GPT-6 Series (Official)
-        "gpt-6-astra": ModelPricing(input_price=10.00, output_price=50.00, cached_input_price=1.00),
-        "gpt-6.1-sol": ModelPricing(input_price=2.00, output_price=10.00, cached_input_price=0.10),
+        # GPT-6.2 / GPT-6 Series (Official)
+        "gpt-6.2-astra": ModelPricing(input_price=8.00, output_price=40.00, cached_input_price=0.40),
+        "gpt-6.2-sol": ModelPricing(input_price=2.00, output_price=10.00, cached_input_price=0.10),
         "gpt-6-luna": ModelPricing(input_price=0.10, output_price=0.50, cached_input_price=0.01),
         # Legacy / Compatibility Series
+        "gpt-6-astra": ModelPricing(input_price=10.00, output_price=50.00, cached_input_price=1.00),
+        "gpt-6.1-sol": ModelPricing(input_price=2.00, output_price=10.00, cached_input_price=0.10),
         "gpt-5.6-sol": ModelPricing(input_price=5.00, output_price=30.00, cached_input_price=0.50),
         "gpt-5.6-terra": ModelPricing(input_price=2.00, output_price=12.00, cached_input_price=0.20),
         "gpt-5.6-luna": ModelPricing(input_price=0.20, output_price=1.20, cached_input_price=0.02),

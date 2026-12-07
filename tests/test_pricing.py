@@ -63,6 +63,8 @@ class TestPricingTable:
     @pytest.mark.parametrize(
         "model_key",
         [
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
             "gpt-6-astra",
             "gpt-6.1-sol",
             "gpt-6-luna",
@@ -80,11 +82,13 @@ class TestPricingTable:
     @pytest.mark.parametrize(
         "model, expected_input, expected_output, expected_cached",
         [
-            # GPT-6 Series (Official)
-            ("gpt-6-astra", 10.00, 50.00, 1.00),
-            ("gpt-6.1-sol", 2.00, 10.00, 0.10),
+            # GPT-6.2 / GPT-6 Series (Official)
+            ("gpt-6.2-astra", 8.00, 40.00, 0.40),
+            ("gpt-6.2-sol", 2.00, 10.00, 0.10),
             ("gpt-6-luna", 0.10, 0.50, 0.01),
             # Legacy / Compatibility Series
+            ("gpt-6-astra", 10.00, 50.00, 1.00),
+            ("gpt-6.1-sol", 2.00, 10.00, 0.10),
             ("gpt-5.6-sol", 5.00, 30.00, 0.50),
             ("gpt-5.6-terra", 2.00, 12.00, 0.20),
             ("gpt-5.6-luna", 0.20, 1.20, 0.02),

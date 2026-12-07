@@ -394,7 +394,7 @@ class SyukatsuSupportApp:
 
         # モデル & 推論強度
         current_model = self.state.config.model
-        if current_model not in ["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]:
+        if current_model not in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]:
             current_model = AppConfigDefaults.DEFAULT_MODEL
             self.state.config.model = current_model
 
@@ -409,8 +409,8 @@ class SyukatsuSupportApp:
         self.model_combo = ft.Dropdown(
             label="モデル",
             options=[
-                ft.dropdown.Option("gpt-6-astra"),
-                ft.dropdown.Option("gpt-6.1-sol"),
+                ft.dropdown.Option("gpt-6.2-astra"),
+                ft.dropdown.Option("gpt-6.2-sol"),
                 ft.dropdown.Option("gpt-6-luna"),
             ],
             value=self.state.config.model,
@@ -903,25 +903,25 @@ class SyukatsuSupportApp:
             self.reasoning_combo.value = opts[0]
             self.state.config.reasoning_effort = cast(ReasoningEffort, opts[0])
 
-        if selected_model == "gpt-6-astra":
+        if selected_model == "gpt-6.2-astra":
 
             def confirm_change(_e: ft.ControlEvent) -> None:
                 dlg.open = False
                 self.page.update()
 
             def cancel_change(_e: ft.ControlEvent) -> None:
-                self.model_combo.value = "gpt-6.1-sol"
+                self.model_combo.value = AppConfigDefaults.DEFAULT_MODEL
                 self.reasoning_combo.options = [
                     ft.dropdown.Option(o) for o in ["max", "xhigh", "high", "medium", "low"]
                 ]
                 if self.reasoning_combo.value == "none":
                     self.reasoning_combo.value = "medium"
                     self.state.config.reasoning_effort = "medium"
-                self.state.config.model = "gpt-6.1-sol"
+                self.state.config.model = AppConfigDefaults.DEFAULT_MODEL
                 dlg.open = False
                 self.page.update()
 
-            msg = f"{selected_model} は最上位の高度推論モデルであり、gpt-6.1-sol や gpt-6-luna と比較して高額なコストが発生する可能性があります。モデルを変更しますか？"
+            msg = f"{selected_model} は最上位の高度推論モデルであり、gpt-6.2-sol や gpt-6-luna と比較して高額なコストが発生する可能性があります。モデルを変更しますか？"
             actions_list: list[ft.Control] = [
                 ft.TextButton("はい", on_click=confirm_change),
                 ft.TextButton("いいえ", on_click=cancel_change),

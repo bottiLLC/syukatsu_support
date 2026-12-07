@@ -49,7 +49,7 @@ class AnalysisMethod(StrEnum):
 class AppConfigDefaults:
     """アプリケーション設定のデフォルト値を定義する定数クラス。"""
 
-    DEFAULT_MODEL: str = "gpt-6.1-sol"
+    DEFAULT_MODEL: str = "gpt-6.2-sol"
     DEFAULT_REASONING: ReasoningEffort = "high"
     DEFAULT_VIEW_MODE: ViewMode = ViewMode.SIMPLE
     DEFAULT_MAX_OUTPUT_TOKENS: int = 200_000
