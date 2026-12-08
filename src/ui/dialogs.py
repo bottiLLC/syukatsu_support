@@ -255,7 +255,7 @@ def open_about_dialog(page: ft.Page) -> ft.AlertDialog:
 
     dlg = ft.AlertDialog(
         modal=True,
-        title=ft.Text("就職活動サポート AI について", weight=ft.FontWeight.BOLD),
+        title=ft.Text("SYUKATSU Support について", weight=ft.FontWeight.BOLD),
         content=ft.Container(
             content=ft.Column(
                 [

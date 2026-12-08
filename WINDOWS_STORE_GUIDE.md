@@ -1,6 +1,6 @@
 # Windows Store (Microsoft Store) 申請・公開ガイド
 
-本ドキュメントは、「就職活動サポート AI」を Microsoft Partner Center 経由で Windows Store（Microsoft Store）に申請・公開するための標準手順書です。
+本ドキュメントは、「SYUKATSU Support」を Microsoft Partner Center 経由で Windows Store（Microsoft Store）に申請・公開するための標準手順書です。
 
 ---
 
@@ -9,13 +9,13 @@
 1. **Microsoft デベロッパーアカウントの作成**:
    - [Microsoft Partner Center](https://partner.microsoft.com/dashboard) にアクセスし、開発者登録（個人または組織）を完了します。
 2. **アプリ名の予約**:
-   - ダッシュボードの「アプリとゲーム」から「新しいアプリを作成」をクリックし、アプリ名（例: `就職活動サポート AI` または `Syukatsu Support AI`）を予約します。
+   - ダッシュボードの「アプリとゲーム」から「新しいアプリを作成」をクリックし、アプリ名（`SYUKATSU Support`）を予約します。
 3. **パッケージ ID 情報の取得（設定済み）**:
    - Partner Center「製品の管理」→「製品の ID」より取得した以下の値が [AppxManifest.xml](file:///e:/Python/syukatsu_Support/AppxManifest.xml) に反映済みです:
      - **パッケージ名 (`Package/Identity/Name`)**: `87216FAF.SYUKATSUSupport`
      - **パブリッシャー (`Package/Identity/Publisher`)**: `CN=4DC4D844-FA8F-4A72-AD0A-F6FBF35D3407`
      - **パブリッシャー表示名 (`Package/Properties/PublisherDisplayName`)**: `合同会社ぼっち`
-     - **アプリ表示名 (`Package/Properties/DisplayName`)**: `就職活動サポート AI`（Partner Center で予約したアプリ名と完全一致させること。異なる名前を予約した場合は `MSIX_DISPLAY_NAME` で上書きしてください）
+     - **アプリ表示名 (`Package/Properties/DisplayName`)**: `SYUKATSU Support`（Partner Center で予約したアプリ名と完全一致させること。異なる名前を予約した場合は `MSIX_DISPLAY_NAME` で上書きしてください）
 
 ---
 
@@ -109,12 +109,12 @@ Add-AppxPackage -Path "dist\syukatsu-support.msix"
 ## 6. Partner Center コピペ用申請テンプレート
 
 ### ストア掲載情報（日本語）
-- **アプリ名（予約名と一致）**: `就職活動サポート AI`
+- **アプリ名（予約名と一致）**: `SYUKATSU Support`
 - **短い説明（1〜2行）**:
   `有価証券報告書等の企業資料を AI で分析し、財務分析・人的資本分析・志望動機作成を支援する就活生向けデスクトップアプリです。`
 - **説明（Description）**:
   ```text
-  「就職活動サポート AI (SYUKATSU Support)」は、有価証券報告書などの企業開示 PDF やドキュメントを OpenAI Responses API で分析し、企業研究やエントリーシート・志望動機作成を支援するデスクトップアプリケーションです。
+  「SYUKATSU Support」は、有価証券報告書などの企業開示 PDF やドキュメントを OpenAI Responses API で分析し、企業研究やエントリーシート・志望動機作成を支援するデスクトップアプリケーションです。
 
   【主な機能】
   ・かんたんモード（ワンクリック3大分析）: 「財務分析」「人的資本分析」「志望動機検討」をワンクリックで実行
@@ -138,7 +138,7 @@ Add-AppxPackage -Path "dist\syukatsu-support.msix"
   3. 詳細モード・ナレッジベース（RAG）管理画面
 
 ### GitHub Secrets チェックリスト（任意：マニフェスト上書き用）
-`AppxManifest.xml` には本番 ID が反映済みですが、予約したアプリ表示名が `就職活動サポート AI` と異なる場合のみ、GitHub Secrets に `MSIX_DISPLAY_NAME` を登録してください。
+`AppxManifest.xml` には本番 ID が反映済みですが、予約したアプリ表示名が `SYUKATSU Support` と異なる場合のみ、GitHub Secrets に `MSIX_DISPLAY_NAME` を登録してください。
 
 ### 年齢区分・プライバシーチェックリスト
 - **個人情報の収集**: 「いいえ（開発元サーバーへ送信しない）」／ OpenAI API との直接通信がある旨をプライバシーポリシー（[PRIVACY_POLICY.md](file:///e:/Python/syukatsu_Support/PRIVACY_POLICY.md)）の公開 URL とともに申告

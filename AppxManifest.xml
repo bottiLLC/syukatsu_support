@@ -12,7 +12,7 @@
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>就職活動サポート AI</DisplayName>
+    <DisplayName>SYUKATSU Support</DisplayName>
     <PublisherDisplayName>合同会社ぼっち</PublisherDisplayName>
     <Logo>assets\StoreLogo.png</Logo>
   </Properties>
@@ -31,12 +31,12 @@
       Executable="syukatsu-support.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="就職活動サポート AI"
+        DisplayName="SYUKATSU Support"
         Description="有価証券報告書等の分析・志望動機作成を支援するAI就活アシスタントデスクトップアプリ"
         BackgroundColor="#FFFFFF"
         Square150x150Logo="assets\Square150x150Logo.png"
         Square44x44Logo="assets\Square44x44Logo.png">
-        <uap:DefaultTile Wide310x150Logo="assets\Wide310x150Logo.png" ShortName="就活サポート" />
+        <uap:DefaultTile Wide310x150Logo="assets\Wide310x150Logo.png" ShortName="SYUKATSU Support" />
         <uap:SplashScreen Image="assets\SplashScreen.png" BackgroundColor="#FFFFFF" />
       </uap:VisualElements>
     </Application>

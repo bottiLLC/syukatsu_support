@@ -1,7 +1,7 @@
 [project]
 name = "syukatsu-support"
 version = "2.3.0"
-description = "Syukatsu Support Application"
+description = "SYUKATSU Support Application"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

@@ -48,12 +48,12 @@ VSVersionInfo(
           '041104B0',
           [
             StringStruct('CompanyName', '合同会社ぼっち'),
-            StringStruct('FileDescription', '就職活動サポート AI デスクトップアプリ'),
+            StringStruct('FileDescription', 'SYUKATSU Support デスクトップアプリ'),
             StringStruct('FileVersion', '{ver_str}'),
             StringStruct('InternalName', 'syukatsu-support'),
             StringStruct('LegalCopyright', 'Copyright (C) 2026 合同会社ぼっち (bottiLLC)'),
             StringStruct('OriginalFilename', 'syukatsu-support.exe'),
-            StringStruct('ProductName', '就職活動サポート AI'),
+            StringStruct('ProductName', 'SYUKATSU Support'),
             StringStruct('ProductVersion', '{ver_str}')
           ]
         )

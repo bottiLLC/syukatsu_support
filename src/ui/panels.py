@@ -146,7 +146,7 @@ def build_appbar(
     appbar = ft.AppBar(
         leading=ft.Icon(ft.Icons.AUTO_AWESOME, color=ft.Colors.BLUE_600, size=26),
         title=ft.Text(
-            f"就職活動サポートAI（Powered by {AppConfigDefaults.DEFAULT_MODEL}）",
+            f"SYUKATSU Support（Powered by {AppConfigDefaults.DEFAULT_MODEL}）",
             weight=ft.FontWeight.BOLD,
             size=18,
         ),

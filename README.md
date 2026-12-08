@@ -1,4 +1,4 @@
-# SYUKATSU Support (就職活動サポート AI)
+# SYUKATSU Support
 
 A Flet-based desktop AI assistant for analyzing corporate disclosure documents (such as securities reports / 有価証券報告書) and generating financial, human capital, and job-hunting strategy reports using the OpenAI Responses API.
 
@@ -124,7 +124,7 @@ uv run python package_msix.py # Build Windows Store MSIX package
 
 ### 概要
 
-**就職活動サポート AI (`SYUKATSU Support` v2.3.0)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。初心者向けの**かんたんモード**（ワンクリック定型3大分析）と、モデル・推論強度・システムプロンプト・分析方式（直接PDF分析 / RAG）を細かく制御できる**詳細モード**を備えています。
+**SYUKATSU Support (v2.3.0)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。初心者向けの**かんたんモード**（ワンクリック定型3大分析）と、モデル・推論強度・システムプロンプト・分析方式（直接PDF分析 / RAG）を細かく制御できる**詳細モード**を備えています。
 
 #### 主な機能
 - **かんたんモードと定型3大分析**: `財務分析`・`人的資本分析`・`志望動機検討` のワンクリック実行に対応。分析ごとにコンテキストを初期化し、独立したレポートを生成します。

@@ -49,7 +49,7 @@ def test_prepare_manifest_applies_env_and_version(
     monkeypatch.setenv("MSIX_IDENTITY_NAME", "12345BottiLLC.SyukatsuSupport")
     monkeypatch.setenv("MSIX_PUBLISHER", "CN=11111111-2222-3333-4444-555555555555")
     monkeypatch.setenv("MSIX_PUBLISHER_DISPLAY_NAME", "Botti LLC")
-    monkeypatch.setenv("MSIX_DISPLAY_NAME", "Syukatsu Support AI")
+    monkeypatch.setenv("MSIX_DISPLAY_NAME", "SYUKATSU Support Custom")
 
     identity_name, publisher, display_name = package_msix.prepare_manifest(
         manifest_src,
@@ -75,11 +75,11 @@ def test_prepare_manifest_applies_env_and_version(
 
     prop_disp = root.find("appx:Properties/appx:DisplayName", ns)
     assert prop_disp is not None
-    assert prop_disp.text == "Syukatsu Support AI"
+    assert prop_disp.text == "SYUKATSU Support Custom"
 
     visual = root.find("appx:Applications/appx:Application/uap:VisualElements", ns)
     assert visual is not None
-    assert visual.get("DisplayName") == "Syukatsu Support AI"
+    assert visual.get("DisplayName") == "SYUKATSU Support Custom"
 
 
 @pytest.mark.parametrize(
@@ -119,7 +119,10 @@ def test_api_key_storage_label_frozen_vs_dev(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_appx_manifest_has_partner_center_identity() -> None:
     """AppxManifest.xml に正式な Partner Center Identity 値が設定されていることを検証します。"""
-    ns = {"appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+    ns = {
+        "appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
+        "uap": "http://schemas.microsoft.com/appx/manifest/uap/windows10",
+    }
     root = ET.parse(PROJECT_ROOT / "AppxManifest.xml").getroot()
     identity = root.find("appx:Identity", ns)
     assert identity is not None
@@ -128,6 +131,14 @@ def test_appx_manifest_has_partner_center_identity() -> None:
     assert name == "87216FAF.SYUKATSUSupport"
     assert publisher == "CN=4DC4D844-FA8F-4A72-AD0A-F6FBF35D3407"
     assert package_msix.is_placeholder_identity(name, publisher) is False
+
+    prop_disp = root.find("appx:Properties/appx:DisplayName", ns)
+    assert prop_disp is not None
+    assert prop_disp.text == "SYUKATSU Support"
+
+    visual = root.find("appx:Applications/appx:Application/uap:VisualElements", ns)
+    assert visual is not None
+    assert visual.get("DisplayName") == "SYUKATSU Support"
 
     pub_disp = root.find("appx:Properties/appx:PublisherDisplayName", ns)
     assert pub_disp is not None

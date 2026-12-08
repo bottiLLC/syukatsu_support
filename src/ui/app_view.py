@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""就職活動サポートアプリ メインビューおよびイベント配線モジュール。"""
+"""SYUKATSU Support メインビューおよびイベント配線モジュール。"""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ from src.ui.report_saver import build_report_filename, save_error_log_file, save
 
 
 class SyukatsuSupportApp:
-    """就活サポートアプリのメインビューおよびイベント配線を統括するクラス。"""
+    """SYUKATSU Support のメインビューおよびイベント配線を統括するクラス。"""
 
     def __init__(self, page: ft.Page, state: AppState) -> None:
         """SyukatsuSupportApp を初期化し、UIを構築します。"""

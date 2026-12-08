@@ -14,7 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """
-就活サポートアプリのUIスタイル設定モジュール。
+SYUKATSU Support のUIスタイル設定モジュール。
 
 このモジュールは、GUIアプリケーション全体で使用される一貫したスタイリングを維持するための
 フォント、色、およびウィンドウ設定の定数を定義します。

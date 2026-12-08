@@ -14,7 +14,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """
-Syukatsu Support アプリのエントリーポイント。
+SYUKATSU Support アプリのエントリーポイント。
 
 依存関係の確認、初期状態の構築、およびFletメインループの起動を行います。
 """

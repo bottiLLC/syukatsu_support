@@ -8,7 +8,7 @@
 
 ### 1. Data Protection & Automated Backup Exemption
 - **Exception Invariant**:
-  このアプリケーション（就職活動サポート AI / `syukatsu_Support`）は、OpenAI Responses API および Vector Store（`file_search`）と直接対話するデスクトップ対話型分析ツールです。
+  このアプリケーション（SYUKATSU Support / `syukatsu_Support`）は、OpenAI Responses API および Vector Store（`file_search`）と直接対話するデスクトップ対話型分析ツールです。
   ユーザー作成のトランザクションデータ、ローカルデータベース、または保全対象の動的永続データは存在しないため、**例外的にデータ保護・自動バックアップ機能は使用しません**。
 - **Strict Exemption from Global Backup Mandate**:
   - グローバルルールにある「Persistent Data & Automated Backup Mandate」およびスキル「`Python-backup-script`」の要件は、本プロジェクトにおいて**完全に免除（除外）**されます。

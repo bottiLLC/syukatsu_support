@@ -1,4 +1,4 @@
-"""就職活動サポートアプリ (SYUKATSU Support) エントリーポイント。
+"""SYUKATSU Support エントリーポイント。
 
 ルート直下のランチャーとして機能し、プロジェクトルートを sys.path に決定論的に追加した上で、
 モジュラー設計された src.app:main を呼び出します。
@@ -27,7 +27,7 @@ if is_frozen() and not os.environ.get("FLET_VIEW_PATH"):
 if is_frozen() and os.name == "nt" and not is_msix_packaged():
     os.environ.setdefault("FLET_APP_USER_MODEL_ID", "BottiLLC.SyukatsuSupport")
     os.environ.setdefault("FLET_APP_RELAUNCH_COMMAND", f'"{sys.executable}"')
-    os.environ.setdefault("FLET_APP_RELAUNCH_DISPLAY_NAME", "就職活動サポート AI")
+    os.environ.setdefault("FLET_APP_RELAUNCH_DISPLAY_NAME", "SYUKATSU Support")
     os.environ.setdefault("FLET_APP_RELAUNCH_ICON", f"{sys.executable},0")
 
 import flet as ft
