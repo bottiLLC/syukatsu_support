@@ -25,11 +25,13 @@ import logging
 import logging.handlers
 import sys
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import structlog
 
-DEFAULT_LOG_DIR: Final[Path] = Path(__file__).resolve().parent.parent.parent / "data" / "logs"
+from src.core.utils import get_log_dir
+
+DEFAULT_LOG_DIR: Final[Path] = get_log_dir()
 DEFAULT_LOG_FILE: Final[Path] = DEFAULT_LOG_DIR / "app.log"
 _SUPPRESSED_SOCKET_ERRORS: Final[tuple[str, ...]] = ("WinError 10054", "event loop self pipe")
 
@@ -84,9 +86,11 @@ def setup_logging(log_file: Path | None = None) -> None:
     file_handler.setFormatter(file_formatter)
     file_handler.addFilter(noise_filter)
 
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(console_formatter)
-    console_handler.addFilter(noise_filter)
+    console_handler: logging.StreamHandler[Any] | None = None
+    if sys.stdout is not None:
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(console_formatter)
+        console_handler.addFilter(noise_filter)
 
     root_logger = logging.getLogger()
     for handler in list(root_logger.handlers):
@@ -95,7 +99,8 @@ def setup_logging(log_file: Path | None = None) -> None:
             handler.close()
     root_logger.setLevel(logging.INFO)
     root_logger.addHandler(file_handler)
-    root_logger.addHandler(console_handler)
+    if console_handler is not None:
+        root_logger.addHandler(console_handler)
 
     structlog.configure(
         processors=[

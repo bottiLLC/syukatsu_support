@@ -21,6 +21,7 @@ import logging
 import logging.handlers
 from pathlib import Path
 
+import pytest
 import structlog
 
 from src.core.logger import DEFAULT_LOG_FILE, setup_logging
@@ -55,3 +56,25 @@ def test_setup_logging_writes_to_rotating_file_and_suppresses_benign_socket_erro
     assert "logger_initialized" in content
     assert "WinError 10054" not in content
     assert "event loop self pipe" not in content
+
+
+def test_setup_logging_handles_none_stdout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """GUI EXE起動時のように sys.stdout が None でもファイルログのみ構成できることを検証します。"""
+    monkeypatch.setattr("sys.stdout", None)
+    log_path = tmp_path / "logs" / "gui_app.log"
+    setup_logging(log_file=log_path)
+
+    root_logger = logging.getLogger()
+    stream_only = [
+        h
+        for h in root_logger.handlers
+        if isinstance(h, logging.StreamHandler) and not isinstance(h, logging.handlers.RotatingFileHandler)
+    ]
+    assert len(stream_only) == 0
+
+    structlog.get_logger("gui_test").info("gui_started")
+    for handler in root_logger.handlers:
+        handler.flush()
+
+    assert log_path.exists()
+    assert "gui_started" in log_path.read_text(encoding="utf-8")

@@ -2,18 +2,76 @@
 #
 # PyInstaller 自動ビルド & 検証スクリプト (build.py)
 
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 
+def read_project_version(project_dir: Path) -> tuple[int, int, int, int]:
+    """pyproject.toml から 4 桁の Windows バージョンタプルを読み取ります。"""
+    pyproject_path = project_dir / "pyproject.toml"
+    with pyproject_path.open("rb") as f:
+        data = tomllib.load(f)
+    raw_version = str(data.get("project", {}).get("version", "1.0.0"))
+    parts = [int(p) for p in raw_version.split(".")[:3]]
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2], 0)
+
+
+def write_version_info(output_path: Path, version_tuple: tuple[int, int, int, int]) -> None:
+    """PyInstaller 用の Windows バージョン情報リソースファイルを生成します。"""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    ver_str = ".".join(str(x) for x in version_tuple)
+    content = f"""# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={version_tuple},
+    prodvers={version_tuple},
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+        StringTable(
+          '041104B0',
+          [
+            StringStruct('CompanyName', '合同会社ぼっち'),
+            StringStruct('FileDescription', '就職活動サポート AI デスクトップアプリ'),
+            StringStruct('FileVersion', '{ver_str}'),
+            StringStruct('InternalName', 'syukatsu-support'),
+            StringStruct('LegalCopyright', 'Copyright (C) 2026 合同会社ぼっち (bottiLLC)'),
+            StringStruct('OriginalFilename', 'syukatsu-support.exe'),
+            StringStruct('ProductName', '就職活動サポート AI'),
+            StringStruct('ProductVersion', '{ver_str}')
+          ]
+        )
+      ]
+    ),
+    VarFileInfo([VarStruct('Translation', [0x0411, 1200])])
+  ]
+)
+"""
+    output_path.write_text(content, encoding="utf-8")
+
+
 def main() -> None:
-    """PyInstaller を使用して単一実行可能ファイル (.exe) の自動ビルドと検証を実行します。"""
+    """PyInstaller (--onedir) を使用して実行可能バイナリ群の自動ビルドと検証を実行します。"""
     project_dir = Path(__file__).resolve().parent
     spec_file = project_dir / "build_exe.spec"
-    dist_dir = project_dir / "dist"
-    target_exe = dist_dir / "syukatsu-support.exe"
+    dist_bundle_dir = project_dir / "dist" / "syukatsu-support"
+    target_exe = dist_bundle_dir / "syukatsu-support.exe"
+    icon_file = project_dir / "assets" / "app.ico"
+    version_info_file = project_dir / "build" / "version_info.txt"
 
     print("=" * 60)
     print("  SYUKATSU Support - Executable Build & Verification Script")
@@ -23,13 +81,28 @@ def main() -> None:
     print()
 
     # 1. 実行中の同一プロセスの終了確認
-    print("[1/4] Checking and terminating running instances...")
+    print("[1/5] Checking and terminating running instances...")
     if os.name == "nt":
         for proc_name in ["syukatsu-support.exe", "flet.exe", "flet_desktop.exe"]:
             subprocess.run(["taskkill", "/F", "/IM", proc_name], capture_output=True)
 
-    # 2. PyInstaller ビルド実行
-    print("[2/4] Executing PyInstaller build via 'uv run pyinstaller build_exe.spec -y'...")
+    # 2. アイコンおよびバージョン情報の準備
+    print("[2/5] Preparing icon and version info...")
+    if not icon_file.exists():
+        res = subprocess.run(
+            [sys.executable, str(project_dir / "scripts" / "generate_store_assets.py")],
+            cwd=project_dir,
+        )
+        if res.returncode != 0:
+            print("[ERROR] Store assets / icon generation failed.")
+            sys.exit(res.returncode)
+
+    version_tuple = read_project_version(project_dir)
+    write_version_info(version_info_file, version_tuple)
+    print(f"[INFO] Version Info: {'.'.join(str(x) for x in version_tuple)} -> {version_info_file}")
+
+    # 3. PyInstaller ビルド実行 (--onedir)
+    print("[3/5] Executing PyInstaller build via 'uv run pyinstaller build_exe.spec -y'...")
     cmd = ["uv", "run", "pyinstaller", "build_exe.spec", "-y"]
     result = subprocess.run(cmd, cwd=project_dir)
 
@@ -37,25 +110,34 @@ def main() -> None:
         print("\n[ERROR] PyInstaller build failed with exit code:", result.returncode)
         sys.exit(result.returncode)
 
-    # 3. 成果物の検証
-    print("\n[3/4] Verifying generated build artifacts...")
+    # 4. 成果物の検証
+    print("\n[4/5] Verifying generated build artifacts...")
     if not target_exe.exists():
         print(f"[ERROR] Expected executable not found at: {target_exe}")
         sys.exit(1)
 
-    size_mb = target_exe.stat().st_size / (1024 * 1024)
+    total_bytes = sum(p.stat().st_size for p in dist_bundle_dir.rglob("*") if p.is_file())
+    total_mb = total_bytes / (1024 * 1024)
     print(f"[SUCCESS] Executable created: {target_exe}")
-    print(f"[INFO] File Size: {size_mb:.2f} MB")
+    print(f"[INFO] Bundle Total Size: {total_mb:.2f} MB")
 
-    # 4. 外部リソース検証
-    json_path = project_dir / "system_prompts.json"
-    if not json_path.exists():
-        print("[WARNING] system_prompts.json does not exist in root!")
-    else:
-        print(f"[INFO] Source system_prompts.json confirmed ({json_path.stat().st_size} bytes)")
+    # 5. 同梱リソース検証 (system_prompts.json / python-docx default.docx)
+    print("\n[5/5] Verifying bundled runtime resources...")
+    required_bundled = [
+        dist_bundle_dir / "_internal" / "data" / "system_prompts.json",
+        dist_bundle_dir / "_internal" / "docx" / "templates" / "default.docx",
+    ]
+    missing = [p for p in required_bundled if not p.exists()]
+    if missing:
+        for path in missing:
+            print(f"[ERROR] Missing bundled resource: {path}")
+        sys.exit(1)
+
+    for path in required_bundled:
+        print(f"[INFO] Confirmed bundled resource: {path.relative_to(dist_bundle_dir)}")
 
     print("\n" + "=" * 60)
-    print("  Build completed successfully! Product ready in dist/syukatsu-support.exe")
+    print("  Build completed successfully! Product ready in dist/syukatsu-support/")
     print("=" * 60)
 
 

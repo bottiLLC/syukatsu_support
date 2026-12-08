@@ -76,6 +76,7 @@ python_version = "3.14"
 strict = true
 warn_return_any = true
 warn_unused_configs = true
+exclude = ["^build/", "^dist/"]
 
 [[tool.mypy.overrides]]
 module = [

@@ -6,6 +6,7 @@ PyInstaller実行時と通常開発時のパス解決、およびテキスト正
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -22,8 +23,32 @@ _CITATION_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 
+def is_frozen() -> bool:
+    """PyInstaller等でパッケージ化された実行ファイル環境かどうかを判定します。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_app_data_dir() -> Path:
+    """実行環境に応じた書き込み可能なアプリケーションデータディレクトリを返します。
+
+    - パッケージ化実行時 (frozen): `%LOCALAPPDATA%\\BottiLLC\\SyukatsuSupport`
+      (MSIX サンドボックス内では OS によりパッケージ専用領域へ自動仮想化されます)
+    - 開発・テスト実行時: プロジェクトルート配下の `./data`
+    """
+    if is_frozen():
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+        return base / "BottiLLC" / "SyukatsuSupport"
+    return Path(__file__).resolve().parent.parent.parent / "data"
+
+
+def get_log_dir() -> Path:
+    """実行環境に応じた書き込み可能なログディレクトリを返します。"""
+    return get_app_data_dir() / "logs"
+
+
 def get_resource_path(relative_path: str | Path) -> Path:
-    """PyInstaller実行時 (sys._MEIPASS) と通常開発時のリソース絶対パスを取得します。
+    """PyInstaller実行時と通常開発時のリソース絶対パスを取得します。
 
     Args:
         relative_path: プロジェクトルートからの相対パス (例: "system_prompts.json")
@@ -31,8 +56,20 @@ def get_resource_path(relative_path: str | Path) -> Path:
     Returns:
         Path: 解決された絶対パス
     """
-    base_path = Path(sys._MEIPASS) if hasattr(sys, "_MEIPASS") else Path(__file__).resolve().parent.parent.parent
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidate = (Path(meipass) / relative_path).resolve()
+        if candidate.exists():
+            return candidate
 
+    if is_frozen():
+        exe_candidate = (Path(sys.executable).resolve().parent / relative_path).resolve()
+        if exe_candidate.exists():
+            return exe_candidate
+        if meipass:
+            return (Path(meipass) / relative_path).resolve()
+
+    base_path = Path(__file__).resolve().parent.parent.parent
     return (base_path / relative_path).resolve()
 
 

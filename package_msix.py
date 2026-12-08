@@ -4,12 +4,18 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
 import sys
-import zipfile
+import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
+
+_APPX_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+_UAP_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10"
+_RESCAP_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
 
 
 def find_makeappx() -> Path | None:
@@ -25,25 +31,78 @@ def find_makeappx() -> Path | None:
     return None
 
 
-def main() -> None:
+def read_msix_version(project_dir: Path) -> str:
+    """pyproject.toml のバージョンを 4 桁の MSIX バージョン (X.Y.Z.0) へ変換します。"""
+    pyproject_path = project_dir / "pyproject.toml"
+    with pyproject_path.open("rb") as f:
+        data = tomllib.load(f)
+    raw_version = str(data.get("project", {}).get("version", "1.0.0"))
+    parts = [str(int(p)) for p in raw_version.split(".")[:3]]
+    while len(parts) < 3:
+        parts.append("0")
+    return f"{'.'.join(parts)}.0"
+
+
+def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> None:
+    """ステージング用の AppxManifest.xml を生成し、バージョンおよび環境変数由来の ID を反映します。"""
+    ET.register_namespace("", _APPX_NS)
+    ET.register_namespace("uap", _UAP_NS)
+    ET.register_namespace("rescap", _RESCAP_NS)
+
+    tree = ET.parse(manifest_src)
+    root = tree.getroot()
+
+    identity = root.find(f"{{{_APPX_NS}}}Identity")
+    if identity is not None:
+        identity.set("Version", version)
+        env_name = os.environ.get("MSIX_IDENTITY_NAME", "").strip()
+        env_publisher = os.environ.get("MSIX_PUBLISHER", "").strip()
+        if env_name:
+            identity.set("Name", env_name)
+        if env_publisher:
+            identity.set("Publisher", env_publisher)
+
+    props = root.find(f"{{{_APPX_NS}}}Properties")
+    if props is not None:
+        pub_disp = props.find(f"{{{_APPX_NS}}}PublisherDisplayName")
+        env_pub_disp = os.environ.get("MSIX_PUBLISHER_DISPLAY_NAME", "").strip()
+        if pub_disp is not None and env_pub_disp:
+            pub_disp.text = env_pub_disp
+
+    tree.write(manifest_dst, encoding="utf-8", xml_declaration=True)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """コマンドライン引数を解析します。"""
+    parser = argparse.ArgumentParser(description="SYUKATSU Support MSIX パッケージャ")
+    parser.add_argument(
+        "--stage-only",
+        action="store_true",
+        help="MakeAppx.exe を実行せず、dist/msix_stage/ のステージング構成のみ作成して終了します。",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
     """Windows Store 向け MSIX パッケージの作成およびステージングを実行します。"""
+    args = parse_args(argv)
     project_dir = Path(__file__).resolve().parent
     dist_dir = project_dir / "dist"
-    target_exe = dist_dir / "syukatsu-support.exe"
+    bundle_dir = dist_dir / "syukatsu-support"
+    target_exe = bundle_dir / "syukatsu-support.exe"
     stage_dir = dist_dir / "msix_stage"
     target_msix = dist_dir / "syukatsu-support.msix"
     manifest_src = project_dir / "AppxManifest.xml"
     assets_src = project_dir / "assets"
-    prompts_src = project_dir / "system_prompts.json"
 
     print("=" * 60)
     print("  SYUKATSU Support - Windows Store (MSIX) Packaging Script")
     print("=" * 60)
 
-    # 1. 実行可能ファイルの確認・ビルド
-    print("[1/5] Verifying executable binary...")
+    # 1. --onedir 実行可能バンドルの確認・ビルド
+    print("[1/5] Verifying --onedir executable bundle...")
     if not target_exe.exists():
-        print("[INFO] Executable not found in dist/. Triggering build.py...")
+        print("[INFO] Executable bundle not found in dist/syukatsu-support/. Triggering build.py...")
         res = subprocess.run([sys.executable, str(project_dir / "build.py")], cwd=project_dir)
         if res.returncode != 0:
             print("[ERROR] Build failed. Aborting packaging.")
@@ -70,54 +129,54 @@ def main() -> None:
             sys.exit(res.returncode)
 
     # 3. ステージングディレクトリの構築
-    print(f"[3/5] Assembling layout into {stage_dir}...")
+    print(f"[3/5] Assembling --onedir layout into {stage_dir}...")
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
-    stage_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(bundle_dir, stage_dir)
 
-    # ファイルの配置
-    shutil.copy2(target_exe, stage_dir / "syukatsu-support.exe")
-    shutil.copy2(manifest_src, stage_dir / "AppxManifest.xml")
-    if prompts_src.exists():
-        shutil.copy2(prompts_src, stage_dir / "system_prompts.json")
+    msix_version = read_msix_version(project_dir)
+    prepare_manifest(manifest_src, stage_dir / "AppxManifest.xml", msix_version)
+    print(f"[INFO] Manifest Version synced: {msix_version}")
 
     assets_stage = stage_dir / "assets"
     assets_stage.mkdir(exist_ok=True)
     for asset_name in required_assets:
         shutil.copy2(assets_src / asset_name, assets_stage / asset_name)
 
-    # 4. MSIX パッケージ生成
-    print("[4/5] Packaging into MSIX container...")
-    makeappx_exe = find_makeappx()
+    if args.stage_only:
+        print("\n[SUCCESS] MSIX staging directory prepared (--stage-only).")
+        print(f"[INFO] Layout Staging Directory: {stage_dir}")
+        return
 
-    if makeappx_exe:
-        print(f"[INFO] Found Windows SDK MakeAppx: {makeappx_exe}")
-        cmd = [
-            str(makeappx_exe),
-            "pack",
-            "/d",
-            str(stage_dir),
-            "/p",
-            str(target_msix),
-            "/nv",
-            "/o",
-        ]
-        result = subprocess.run(cmd)
-        if result.returncode != 0:
-            print(f"[ERROR] MakeAppx failed with code {result.returncode}")
-            sys.exit(result.returncode)
-    else:
-        print("[INFO] MakeAppx.exe not detected. Packing MSIX container via standard OPC...")
-        with zipfile.ZipFile(target_msix, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for root, _, files in os.walk(stage_dir):
-                for f in files:
-                    file_path = Path(root) / f
-                    arcname = file_path.relative_to(stage_dir)
-                    # AppxManifest.xml は非圧縮で格納するのが仕様準拠
-                    if file_path.name == "AppxManifest.xml":
-                        zf.write(file_path, arcname=arcname, compress_type=zipfile.ZIP_STORED)
-                    else:
-                        zf.write(file_path, arcname=arcname, compress_type=zipfile.ZIP_DEFLATED)
+    # 4. MSIX パッケージ生成 (MakeAppx.exe 必須・/nv なし正規検証)
+    print("[4/5] Packaging into MSIX container via MakeAppx.exe...")
+    makeappx_exe = find_makeappx()
+    if not makeappx_exe:
+        print("[ERROR] Windows SDK (MakeAppx.exe) が見つかりません。")
+        print("        Store 提出用の正規 .msix を生成するには MakeAppx.exe が必須です。")
+        print("        対処方法:")
+        print("        1) GitHub Actions の 'Build Windows MSIX' ワークフローを実行して成果物を取得する")
+        print("        2) ローカルに Windows 10/11 SDK をインストールしてから再実行する")
+        print(f"        ※ ステージング構成のみは {stage_dir} に生成済みです。")
+        sys.exit(1)
+
+    print(f"[INFO] Found Windows SDK MakeAppx: {makeappx_exe}")
+    if target_msix.exists():
+        target_msix.unlink()
+
+    cmd = [
+        str(makeappx_exe),
+        "pack",
+        "/d",
+        str(stage_dir),
+        "/p",
+        str(target_msix),
+        "/o",
+    ]
+    result = subprocess.run(cmd)
+    if result.returncode != 0:
+        print(f"[ERROR] MakeAppx failed with code {result.returncode}")
+        sys.exit(result.returncode)
 
     # 5. パッケージ成果物の検証
     print("\n[5/5] Verifying MSIX package...")
@@ -129,16 +188,6 @@ def main() -> None:
     print(f"[SUCCESS] MSIX Package created: {target_msix}")
     print(f"[INFO] Package Size: {size_mb:.2f} MB")
     print(f"[INFO] Layout Staging Directory: {stage_dir}")
-    if not makeappx_exe:
-        print("[NOTICE] Windows SDK (MakeAppx.exe) が未検出のため、簡易コンテナとして生成されました。")
-        print("         ※ Windows の仕様上、未署名・非 SDK 生成の .msix はダブルクリック時に「解析エラー」となります。")
-        print("         ※ ローカルでの直接起動・動作確認には 'dist/syukatsu-support.exe' を実行してください。")
-
-    print("\n" + "=" * 60)
-    print("  Windows Store Packaging Ready!")
-    print("  Artifact: dist/syukatsu-support.msix")
-    print("  Layout:   dist/msix_stage/")
-    print("=" * 60)
 
 
 if __name__ == "__main__":

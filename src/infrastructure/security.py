@@ -32,13 +32,14 @@ import structlog
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import ValidationError
 
+from src.core.utils import get_app_data_dir
 from src.models import AppConfigDefaults, UserConfig
 
 log = structlog.get_logger()
 
-# 永続データディレクトリ（./data）の厳格隔離
+# 永続データディレクトリの決定論的隔離（開発時は ./data、EXE/MSIX時は %LOCALAPPDATA% 配下）
 PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parent.parent.parent
-DATA_DIR: Final[Path] = PROJECT_ROOT / "data"
+DATA_DIR: Final[Path] = get_app_data_dir()
 CONFIG_FILE: Final[Path] = DATA_DIR / "config.json"
 KEY_FILE: Final[Path] = DATA_DIR / ".secret.key"
 
@@ -48,16 +49,22 @@ def ensure_storage_initialized() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     legacy_app_dir = Path(os.path.expandvars(r"%LOCALAPPDATA%\SYUKATSU_Support"))
     if not CONFIG_FILE.exists():
-        if (legacy_app_dir / "config.json").exists():
-            shutil.copy2(legacy_app_dir / "config.json", CONFIG_FILE)
-        elif (PROJECT_ROOT / "config.json").exists():
-            shutil.copy2(PROJECT_ROOT / "config.json", CONFIG_FILE)
+        try:
+            if (legacy_app_dir / "config.json").exists():
+                shutil.copy2(legacy_app_dir / "config.json", CONFIG_FILE)
+            elif (PROJECT_ROOT / "config.json").exists():
+                shutil.copy2(PROJECT_ROOT / "config.json", CONFIG_FILE)
+        except OSError as e:
+            log.warning("旧設定ファイルのマイグレーションをスキップしました", error=str(e))
 
     if not KEY_FILE.exists():
-        if (legacy_app_dir / ".secret.key").exists():
-            shutil.copy2(legacy_app_dir / ".secret.key", KEY_FILE)
-        elif (PROJECT_ROOT / ".secret.key").exists():
-            shutil.copy2(PROJECT_ROOT / ".secret.key", KEY_FILE)
+        try:
+            if (legacy_app_dir / ".secret.key").exists():
+                shutil.copy2(legacy_app_dir / ".secret.key", KEY_FILE)
+            elif (PROJECT_ROOT / ".secret.key").exists():
+                shutil.copy2(PROJECT_ROOT / ".secret.key", KEY_FILE)
+        except OSError as e:
+            log.warning("旧暗号化キーのマイグレーションをスキップしました", error=str(e))
 
 
 class SecurityManager:

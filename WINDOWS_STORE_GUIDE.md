@@ -11,102 +11,80 @@
 2. **アプリ名の予約**:
    - ダッシュボードの「アプリとゲーム」から「新しいアプリを作成」をクリックし、アプリ名（例: `就職活動サポート AI` または `Syukatsu Support AI`）を予約します。
 3. **パッケージ ID 情報の取得**:
-   - 予約後、「製品の管理」→「パッケージ ID」ページに表示される以下の3つの情報を確認します:
-     - **パッケージ名 (Package/Identity/Name)**
-     - **パブリッシャー (Package/Identity/Publisher)**（例: `CN=XXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`）
-     - **パブリッシャー表示名 (PublisherDisplayName)**
+   - 予約後、「製品の管理」→「パッケージ ID」ページに表示される以下の 3 つの情報を確認します:
+     - **パッケージ名 (`Package/Identity/Name`)**
+     - **パブリッシャー (`Package/Identity/Publisher`)**（例: `CN=XXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`）
+     - **パブリッシャー表示名 (`PublisherDisplayName`)**
 
 ---
 
-## 2. マニフェスト設定の同期
+## 2. パッケージ構成と実行時データの隔離仕様
 
-[AppxManifest.xml](file:///e:/Python/syukatsu_Support/AppxManifest.xml) を開き、Partner Center で取得した情報に更新します。
+本アプリは Windows Store 審査および MSIX サンドボックスに準拠するため、以下の構成を採用しています。
 
-```xml
-  <Identity
-    Name="<Partner Centerで割り当てられたパッケージ名>"
-    Publisher="<Partner Centerで割り当てられたパブリッシャーCN>"
-    Version="1.0.0.0"
-    ProcessorArchitecture="x64" />
-
-  <Properties>
-    <DisplayName>就職活動サポート AI</DisplayName>
-    <PublisherDisplayName><Partner Centerに登録されたパブリッシャー名></PublisherDisplayName>
-    <Logo>assets\StoreLogo.png</Logo>
-    <Description>有価証券報告書等の分析・志望動機作成を支援するAI就活アシスタントデスクトップアプリ</Description>
-  </Properties>
-```
+- **PyInstaller `--onedir` + `upx=False`**:
+  - `dist/syukatsu-support/syukatsu-support.exe` および `_internal/` 配下にランタイムを展開します。
+  - MSIX 自体がパッケージ圧縮を行うため、`--onefile` による起動時解凍遅延と UPX 圧縮によるウイルス誤検知を回避します。
+- **書き込みパスの隔離**:
+  - 開発時（`uv run app.py`）は `./data/` および `./data/logs/app.log` を使用します。
+  - EXE / MSIX 実行時（`sys.frozen == True`）は `%LOCALAPPDATA%\BottiLLC\SyukatsuSupport`（MSIX 環境では OS が自動でパッケージ専用領域へ仮想化）に `config.json`, `.secret.key`, `logs\app.log` を保存するため、読み取り専用である `WindowsApps` 配下への書き込みエラーは発生しません。
 
 ---
 
-## 3. パッケージの自動ビルド
+## 3. 正規 MSIX パッケージのビルド手順
 
-本リポジトリには、Windows Store 向け成果物を一括生成するスクリプトが用意されています。
+### 方法 A: GitHub Actions (`windows-latest` ランナー) を使用する（推奨）
+
+ローカル環境に Windows SDK がない場合でも、`.github/workflows/build-msix.yml` を使用して正規の `MakeAppx.exe` 検証済み `.msix` を生成できます。
+
+1. GitHub リポジトリの **Settings → Secrets and variables → Actions** に以下を登録します（任意・手動実行時の入力でも可）:
+   - `MSIX_IDENTITY_NAME`: Partner Center で取得したパッケージ名
+   - `MSIX_PUBLISHER`: Partner Center で取得したパブリッシャー `CN=...`
+   - `MSIX_PUBLISHER_DISPLAY_NAME`: パブリッシャー表示名
+2. GitHub の **Actions** タブから **Build Windows MSIX** を選択し、**Run workflow** を実行します。
+3. 完了後、Artifacts から `syukatsu-support-windows-msix` をダウンロードし、`syukatsu-support.msix` を取得します。
+
+### 方法 B: ローカル環境でビルドする
 
 ```bash
 # 1. 依存関係のセットアップ
 uv sync
 
-# 2. Windows Store パッケージ (MSIX) の生成
+# 2. PyInstaller --onedir ビルド (dist/syukatsu-support/)
+uv run python build.py
+
+# 3. ステージング構成のみ確認する場合（Windows SDK 不要）
+uv run python package_msix.py --stage-only
+
+# 4. 正規 MSIX パッケージの生成（Windows 10/11 SDK の MakeAppx.exe が必要）
+#    Partner Center の ID を反映する場合は環境変数を設定してから実行
 uv run python package_msix.py
 ```
 
-実行が完了すると、`dist/` ディレクトリ配下に以下の成果物が生成されます:
-- `dist/syukatsu-support.msix`: Windows Store 提出用 MSIX パッケージ
-- `dist/msix_stage/`: MSIX Packaging Tool や Windows SDK 手動ビルド用の完全なステージング構造
-- `dist/syukatsu-support.exe`: スタンドアロン実行可能バイナリ
-
-> [!WARNING]
-> **ローカルで `.msix` をダブルクリックした際に「アプリ パッケージの解析中にエラーが発生しました」と表示される原因**:
-> 1. **MakeAppx.exe（Windows SDK）の未検出**: Windows の App Installer は、内部に `AppxBlockMap.xml`（ブロック単位の SHA-256 ハッシュリスト）および正規の OPC メタデータが含まれていることを厳格に検査します。Windows SDK がインストールされていない環境では ZIP フォールバックで固められるため、App Installer が構造不適合として解析エラーを返します。
-> 2. **デジタル署名の未付与**: Windows のセキュリティ仕様により、未署名の MSIX パッケージはローカルで直接インストール（サイドローディング）できません。
-> 
-> **対処方法**:
-> - **今すぐローカルで動作確認する場合**: `dist/syukatsu-support.exe` を直接ダブルクリックして起動してください。
-> - **Microsoft Store への提出**: Partner Center に `dist/syukatsu-support.msix` を提出、または「Win32 アプリケーション」枠として `dist/syukatsu-support.exe` を提出してください（Store 審査通過時に Microsoft の公式証明書で自動署名されます）。
-> - **ローカルで MSIX インストールを検証したい場合**: Microsoft Store より無償の「**MSIX Packaging Tool**」を入手して `dist/msix_stage` をパッケージ化するか、Windows SDK を導入してテスト証明書で `SignTool.exe` による署名を行ってください。
+> [!NOTE]
+> 未署名の `.msix` は Windows の仕様上ローカルで直接ダブルクリックインストールできません。ローカルでの動作確認は `dist/syukatsu-support/syukatsu-support.exe` を直接実行するか、Windows SDK の `SignTool.exe` でテスト署名を行って検証してください。Partner Center へ提出された `.msix` は、ストア審査通過時に Microsoft の公式証明書で自動署名されます。
 
 ---
 
-## 4. ストア申請手順 (Partner Center)
+## 4. ストア申請・審査提出 (Partner Center)
 
-Microsoft Store では **MSIX パッケージ方式** および **Win32 EXE 方式** の両方が利用可能です。
-
-### 方式 A: MSIX パッケージによる申請（推奨）
-
-1. Partner Center の「申請」→「パッケージ」セクションを開きます。
-2. `dist/syukatsu-support.msix` をドラッグ＆ドロップしてアップロードします。
-3. パッケージの整合性・マニフェスト検証が自動的に実行されます。
-
-### 方式 B: Win32 EXE 直接申請
-
-1. アプリの種類として「デスクトップ アプリケーション (Win32)」を選択します。
-2. 実行ファイル `dist/syukatsu-support.exe` をアップロード、またはホスティング先 URL を指定します。
-
----
-
-## 5. ストア掲載情報の入力項目
-
-審査をスムーズに通過させるための推奨設定値です。
-
-- **カテゴリ**: `ビジネス & 生産性 (Business & Productivity)` / `教育 (Education)`
-- **価格と提供状況**: 無料（Free）
-- **年齢区分**: アンケートに回答（外部AIとの通信を行うため、適切なレーティングを選択）
-- **プライバシーポリシー URL**:
-  - 本アプリに付属する [PRIVACY_POLICY.md](file:///e:/Python/syukatsu_Support/PRIVACY_POLICY.md) を GitHub または自社サイトの Web URL として指定します。
-- **機能宣言 (Capabilities)**:
-  - `runFullTrust`（デスクトップ ネイティブ実行に必要な権限）
-- **ストアアセット画像**:
-  - `assets/StoreLogo.png` (50x50)
-  - `assets/Square150x150Logo.png` (150x150)
-  - `assets/Square44x44Logo.png` (44x44)
-  - `assets/Wide310x150Logo.png` (310x150)
-  - `assets/SplashScreen.png` (620x300)
-  - ※ 実際のアプリ画面スクリーンショット（1920x1080 等）を最低1枚以上添付してください。
+1. Partner Center の「申請」→「パッケージ」セクションを開き、`syukatsu-support.msix` をアップロードします。
+2. ストア掲載情報を入力します:
+   - **カテゴリ**: `ビジネス & 生産性 (Business & Productivity)` / `教育 (Education)`
+   - **価格と提供状況**: 無料（Free）
+   - **年齢区分**: 外部 AI 通信に関するアンケートへ回答
+   - **プライバシーポリシー URL**: [PRIVACY_POLICY.md](file:///e:/Python/syukatsu_Support/PRIVACY_POLICY.md) を公開した Web URL（GitHub Pages 等）を指定
+   - **機能宣言 (Capabilities)**: `internetClient`, `runFullTrust`（[AppxManifest.xml](file:///e:/Python/syukatsu_Support/AppxManifest.xml) に定義済み）
+   - **ストアアセット画像**: `assets/` 配下の PNG 画像およびアプリ画面スクリーンショット（1920x1080 等）を 1 枚以上添付
+3. **審査担当者向けメモ（Notes for certification）** に以下を記載することを推奨します:
+   ```text
+   本アプリはユーザー自身の OpenAI API キー（BYOK）を入力して動作するデスクトップクライアントです。
+   起動直後の画面確認・UI 操作は API キー未入力の状態でも可能ですが、AI 分析機能を実行する場合は OpenAI API キーが必要です。
+   また、本アプリは GNU GPL v3 ライセンスで公開されています。
+   ```
 
 ---
 
-## 6. 審査提出とリリース
+## 5. 提出前チェック (Windows App Certification Kit)
 
-1. 全セクションの入力が完了したら、「ストアに提出」をクリックします。
-2. 通常 24〜72 時間以内に Microsoft による自動・手動審査が完了し、Store 上に公開されます。
+Windows SDK を導入済みの環境では、提出前に **Windows App Certification Kit (WACK)** を起動し、生成された `.msix` に対してストア互換性テストを実行して全項目 `PASSED` となることを確認してください。

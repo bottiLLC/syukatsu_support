@@ -53,6 +53,35 @@ def create_png_image(
     return png_header + ihdr_chunk + idat_chunk + iend_chunk
 
 
+def create_ico_image(sizes: tuple[int, ...] = (16, 32, 48, 256)) -> bytes:
+    """標準ライブラリのみで PNG 埋め込みマルチ解像度 ICO バイナリを生成します。"""
+    png_images = [create_png_image(size, size) for size in sizes]
+    num_images = len(sizes)
+    header = struct.pack("<HHH", 0, 1, num_images)
+    offset = 6 + (16 * num_images)
+    entries = bytearray()
+
+    for size, png_data in zip(sizes, png_images, strict=True):
+        width_byte = 0 if size >= 256 else size
+        height_byte = 0 if size >= 256 else size
+        entries.extend(
+            struct.pack(
+                "<BBBBHHII",
+                width_byte,
+                height_byte,
+                0,
+                0,
+                1,
+                32,
+                len(png_data),
+                offset,
+            )
+        )
+        offset += len(png_data)
+
+    return header + bytes(entries) + b"".join(png_images)
+
+
 def generate_all_assets(target_dir: Path | None = None) -> None:
     """Windows Store 申請に必要な全解像度のアセットを出力します。"""
     if target_dir is None:
@@ -73,6 +102,11 @@ def generate_all_assets(target_dir: Path | None = None) -> None:
         data = create_png_image(w, h)
         file_path.write_bytes(data)
         print(f"[GENERATED] {file_path.name} ({w}x{h}, {len(data)} bytes)")
+
+    ico_path = target_dir / "app.ico"
+    ico_data = create_ico_image()
+    ico_path.write_bytes(ico_data)
+    print(f"[GENERATED] {ico_path.name} (16/32/48/256px, {len(ico_data)} bytes)")
 
 
 if __name__ == "__main__":

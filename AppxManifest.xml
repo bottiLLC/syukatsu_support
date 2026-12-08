@@ -15,11 +15,10 @@
     <DisplayName>就職活動サポート AI</DisplayName>
     <PublisherDisplayName>合同会社ぼっち</PublisherDisplayName>
     <Logo>assets\StoreLogo.png</Logo>
-    <Description>有価証券報告書等の分析・志望動機作成を支援するAI就活アシスタントデスクトップアプリ</Description>
   </Properties>
 
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.22621.0" />
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
   <Resources>
@@ -44,6 +43,7 @@
   </Applications>
 
   <Capabilities>
+    <Capability Name="internetClient" />
     <rescap:Capability Name="runFullTrust" />
   </Capabilities>
 </Package>

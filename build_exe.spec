@@ -1,0 +1,82 @@
+# -*- mode: python ; coding: utf-8 -*-
+
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_all
+
+block_cipher = None
+
+# データファイルおよびバイナリ・インポートの収集
+datas = [('system_prompts.json', 'data')]
+icon_path = Path('assets/app.ico')
+if icon_path.exists():
+    datas.append(('assets/app.ico', 'assets'))
+
+binaries = []
+hiddenimports = [
+    'openai',
+    'pydantic',
+    'pydantic_settings',
+    'structlog',
+    'tenacity',
+    'cryptography',
+    'flet',
+    'flet_desktop',
+    'docx',
+]
+
+# Flet, Flet-Desktop, python-docx の全リソース（テンプレート含む）を収集
+for pkg in ('flet', 'flet_desktop', 'docx'):
+    pkg_datas, pkg_binaries, pkg_hiddenimports = collect_all(pkg)
+    datas += pkg_datas
+    binaries += pkg_binaries
+    hiddenimports += pkg_hiddenimports
+
+version_file = Path('build/version_info.txt')
+
+a = Analysis(
+    ['app.py'],
+    pathex=[],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name='syukatsu-support',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(icon_path) if icon_path.exists() else None,
+    version=str(version_file) if version_file.exists() else None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name='syukatsu-support',
+)

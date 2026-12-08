@@ -25,7 +25,7 @@ from typing import Any, Literal, cast
 import flet as ft
 
 from src.core.prompts import MODE_FINANCIAL
-from src.core.utils import clean_citation_markers, extract_markdown_content
+from src.core.utils import clean_citation_markers, extract_markdown_content, get_resource_path
 from src.models import AnalysisMethod, AppConfigDefaults, ReasoningEffort, ViewMode
 from src.state import AppState
 from src.styles import UI_COLORS
@@ -56,8 +56,13 @@ class SyukatsuSupportApp:
         self.page.title = "SYUKATSU Support - 合同会社ぼっち (v2.3.0)"
         self.page.padding = ft.Padding(12, 8, 12, 8)
         self.page.theme_mode = ft.ThemeMode.LIGHT
-        self.page.window.width = 1380
-        self.page.window.height = 980
+        self.page.window.width = 1200
+        self.page.window.height = 760
+        self.page.window.min_width = 960
+        self.page.window.min_height = 640
+        icon_path = get_resource_path("assets/app.ico")
+        if icon_path.exists():
+            self.page.window.icon = str(icon_path)
 
         self.state.on_state_change = self._sync_from_state
         self.state.on_text_delta = self._append_log

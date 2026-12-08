@@ -1,0 +1,55 @@
+name: Build Windows MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      identity_name:
+        description: "Partner Center Package/Identity/Name (optional)"
+        required: false
+        default: ""
+      publisher:
+        description: "Partner Center Package/Identity/Publisher CN=... (optional)"
+        required: false
+        default: ""
+      publisher_display_name:
+        description: "Partner Center PublisherDisplayName (optional)"
+        required: false
+        default: ""
+  release:
+    types: [published]
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Run unit tests
+        run: uv run pytest -q
+
+      - name: Build PyInstaller --onedir bundle
+        run: uv run python build.py
+
+      - name: Package MSIX via Windows SDK MakeAppx
+        env:
+          MSIX_IDENTITY_NAME: ${{ inputs.identity_name || secrets.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ inputs.publisher || secrets.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ inputs.publisher_display_name || secrets.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: uv run python package_msix.py
+
+      - name: Upload MSIX and Bundle Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: syukatsu-support-windows-msix
+          path: |
+            dist/syukatsu-support.msix
+            dist/syukatsu-support/

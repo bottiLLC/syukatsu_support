@@ -9,7 +9,18 @@
 
 from __future__ import annotations
 
-from src.core.utils import clean_citation_markers, extract_markdown_content, get_resource_path
+from pathlib import Path
+
+import pytest
+
+from src.core.utils import (
+    clean_citation_markers,
+    extract_markdown_content,
+    get_app_data_dir,
+    get_log_dir,
+    get_resource_path,
+    is_frozen,
+)
 
 
 def test_clean_citation_markers() -> None:
@@ -47,6 +58,27 @@ def test_get_resource_path() -> None:
     """リソースファイル名から正しい絶対パスが解決されることを検証します。"""
     path = get_resource_path("system_prompts.json")
     assert path.name == "system_prompts.json"
+
+
+def test_app_data_and_log_dir_non_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """非 frozen（開発）環境ではプロジェクト配下の data と data/logs が返されることを検証します。"""
+    monkeypatch.delattr("sys.frozen", raising=False)
+    assert is_frozen() is False
+    data_dir = get_app_data_dir()
+    log_dir = get_log_dir()
+    assert data_dir.name == "data"
+    assert log_dir == data_dir / "logs"
+
+
+def test_app_data_and_log_dir_frozen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """frozen（EXE/MSIX）環境では LOCALAPPDATA 配下の専用ディレクトリが返されることを検証します。"""
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert is_frozen() is True
+    data_dir = get_app_data_dir()
+    log_dir = get_log_dir()
+    assert data_dir == tmp_path / "BottiLLC" / "SyukatsuSupport"
+    assert log_dir == data_dir / "logs"
 
 
 def test_extract_markdown_content() -> None:
