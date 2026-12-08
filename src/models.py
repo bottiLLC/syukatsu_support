@@ -28,6 +28,13 @@ from typing import Any, Final, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
+PromptCacheMode = Literal["implicit", "explicit"]
+PromptCacheTTL = Literal["30m", "12h"]
+
+
+def supports_explicit_prompt_cache(model: str) -> bool:
+    """Return True if the model supports explicit prompt_cache_breakpoint and prompt_cache_options."""
+    return model.startswith(("gpt-5.6", "gpt-6"))
 
 
 class ViewMode(StrEnum):
@@ -101,12 +108,29 @@ class UserConfig(BaseModel):
 # --- OpenAI API Request Models (Responses API) ---
 
 
+class PromptCacheBreakpoint(BaseModel):
+    """Explicit prompt cache breakpoint marker for Responses API content blocks."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["explicit"] = "explicit"
+    ttl: PromptCacheTTL | None = None
+
+
+class PromptCacheOptions(BaseModel):
+    """Request-level prompt caching options for GPT-5.6 and later models."""
+
+    model_config = ConfigDict(extra="forbid")
+    mode: PromptCacheMode = "implicit"
+    ttl: PromptCacheTTL = "30m"
+
+
 class InputTextContent(BaseModel):
     """テキスト入力コンテンツを表すスキーマ。"""
 
     model_config = ConfigDict(extra="forbid")
     type: Literal["input_text"] = "input_text"
     text: str
+    prompt_cache_breakpoint: PromptCacheBreakpoint | None = None
 
 
 class InputFileContent(BaseModel):
@@ -155,7 +179,7 @@ MARKDOWN_OUTPUT_SCHEMA: Final[MappingProxyType[str, Any]] = MappingProxyType(
         "properties": {
             "markdown_content": {
                 "type": "string",
-                "description": "マークダウン形式で記述された本文",
+                "description": "Japanese Markdown report body.",
             }
         },
         "required": ["markdown_content"],
@@ -191,6 +215,8 @@ class ResponseRequestPayload(BaseModel):
     reasoning: ReasoningOptions | None = None
     tools: list[FileSearchTool] | None = None
     previous_response_id: str | None = None
+    prompt_cache_key: str | None = None
+    prompt_cache_options: PromptCacheOptions | None = None
     stream: bool = True
     text: ResponseTextConfig | None = Field(default_factory=ResponseTextConfig)
     max_output_tokens: int | None = Field(

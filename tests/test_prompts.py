@@ -13,10 +13,23 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import json
+import re
+from pathlib import Path
+
 import pytest
 
-from src.core.prompts import MODE_ENTRY_SHEET, MODE_FINANCIAL, MODE_HUMAN_CAPITAL, PromptManager
+from src.core.prompts import (
+    MODE_ENTRY_SHEET,
+    MODE_FINANCIAL,
+    MODE_GAKUCHIKA,
+    MODE_HUMAN_CAPITAL,
+    SHARED_BASE_PROMPT,
+    PromptManager,
+)
 from src.models import UserConfig
+
+_CJK_PATTERN = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
 
 
 def test_prompts_structure() -> None:
@@ -27,7 +40,7 @@ def test_prompts_structure() -> None:
     assert len(prompts) > 0, "prompts cannot be empty (Ensure system_prompts.json exists in root)"
 
 
-@pytest.mark.parametrize("required_key", [MODE_FINANCIAL, MODE_HUMAN_CAPITAL, MODE_ENTRY_SHEET])
+@pytest.mark.parametrize("required_key", [MODE_FINANCIAL, MODE_HUMAN_CAPITAL, MODE_GAKUCHIKA, MODE_ENTRY_SHEET])
 def test_prompts_keys_exist(required_key: str) -> None:
     """[整合性] 必須の分析モードがキーとして存在することを検証します。"""
     manager = PromptManager()
@@ -37,40 +50,53 @@ def test_prompts_keys_exist(required_key: str) -> None:
 @pytest.mark.parametrize(
     "mode, expected_keywords",
     [
-        (MODE_FINANCIAL, ["表の顔", "裏の顔", "キャッシュ・フロー"]),
-        (MODE_HUMAN_CAPITAL, ["男女間賃金格差", "表の顔", "離職率"]),
-        (MODE_ENTRY_SHEET, ["志望動機", "泥臭い課題", "キラーワード"]),
+        (MODE_FINANCIAL, ["Business Model & Segments", "Cash Flow", "Capital Efficiency"]),
+        (MODE_HUMAN_CAPITAL, ["Holdings Trap", "Non-Disclosure = Red Flag", "Diversity & Inclusion"]),
+        (MODE_GAKUCHIKA, ["Causal Leap", "Gritty Execution", "3 Probing Questions"]),
+        (MODE_ENTRY_SHEET, ["Risk Inversion Strategy", "Strategic Vocabulary", "Executive Reverse Questions"]),
     ],
 )
 def test_prompts_content_integrity(mode: str, expected_keywords: list[str]) -> None:
-    """[コンテンツ] プロンプトの内容が有効な文字列であり重要なドメインタームが含まれていることを検証します。"""
+    """[コンテンツ] プロンプトが英語化・圧縮され、重要なドメインタームが含まれていることを検証します。"""
     manager = PromptManager()
     prompt_text = manager.get_prompt(mode)
 
-    # 1. Type check
     assert isinstance(prompt_text, str), f"Prompt for {mode} must be a string"
-
-    # 2. Not empty
     assert prompt_text.strip() != "", f"Prompt for {mode} is empty"
+    assert 100 < len(prompt_text) < 2500, f"Prompt for {mode} length out of compact bounds: {len(prompt_text)}"
+    assert not _CJK_PATTERN.search(prompt_text), f"Prompt for {mode} must be 100% English without CJK characters"
 
-    # 3. Reasonable length check
-    assert len(prompt_text) > 100, f"Prompt for {mode} seems suspiciously short."
-
-    # 4. Keyword check
     for keyword in expected_keywords:
         assert keyword in prompt_text, f"Prompt for {mode} is missing expected keyword: '{keyword}'"
 
 
 def test_prompts_contain_required_sections() -> None:
-    """[構造] プロンプトにAIのための構造的ヘッダーが含まれていることを検証します。"""
+    """[構造] 全ての非空プロンプトに英語の ### ROLE と ### OBJECTIVE ヘッダーが含まれることを検証します。"""
     manager = PromptManager()
     for mode, prompt_text in manager.prompts.items():
         if not prompt_text:
             continue
-        # Allow either standard English markdown headers or Japanese headers (e.g. ガクチカ添削)
-        has_english_headers = "### ROLE" in prompt_text and "### OBJECTIVE" in prompt_text
-        has_japanese_headers = "# 命令" in prompt_text and "# 出力形式" in prompt_text
-        assert has_english_headers or has_japanese_headers, f"{mode} missing required section headers"
+        assert "### ROLE" in prompt_text and "### OBJECTIVE" in prompt_text, (
+            f"{mode} missing required ### ROLE / ### OBJECTIVE headers"
+        )
+
+
+def test_shared_base_prompt_integrity() -> None:
+    """[共通ベース] SHARED_BASE_PROMPT が純粋な英語であり必須ルールを含むことを検証します。"""
+    assert SHARED_BASE_PROMPT.strip() != ""
+    assert not _CJK_PATTERN.search(SHARED_BASE_PROMPT)
+    assert "Japanese" in SHARED_BASE_PROMPT
+    assert "Markdown" in SHARED_BASE_PROMPT
+    assert "filecite" in SHARED_BASE_PROMPT
+
+
+def test_root_and_data_system_prompts_in_sync() -> None:
+    """[同期] ルートの system_prompts.json と data/system_prompts.json が一致することを検証します。"""
+    root_path = Path("system_prompts.json")
+    data_path = Path("data/system_prompts.json")
+    assert root_path.exists()
+    if data_path.exists():
+        assert json.loads(root_path.read_text(encoding="utf-8")) == json.loads(data_path.read_text(encoding="utf-8"))
 
 
 def test_default_config_key_exists_in_prompts() -> None:

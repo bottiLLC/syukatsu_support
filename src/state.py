@@ -16,7 +16,7 @@ import structlog
 from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.pricing import CostCalculator
-from src.core.prompts import PromptManager
+from src.core.prompts import SHARED_BASE_PROMPT, PromptManager
 from src.infrastructure.openai_client import OpenAIClient
 from src.infrastructure.security import ConfigManager
 from src.models import (
@@ -26,6 +26,8 @@ from src.models import (
     InputFileContent,
     InputMessage,
     InputTextContent,
+    PromptCacheBreakpoint,
+    PromptCacheOptions,
     ReasoningOptions,
     ResponseRequestPayload,
     StreamError,
@@ -34,6 +36,7 @@ from src.models import (
     StreamUsage,
     UserConfig,
     ViewMode,
+    supports_explicit_prompt_cache,
 )
 
 log = structlog.get_logger()
@@ -53,6 +56,7 @@ def build_input_messages(
     last_sent_developer_prompt: str | None,
     file_id: str | None = None,
     sent_file_ids: frozenset[str] = frozenset(),
+    enable_explicit_cache_breakpoint: bool = False,
 ) -> tuple[list[InputMessage], str | None, str | None]:
     """Prompt Caching 最適化のため developer ロールと重複抑止付き入力メッセージ配列を構築します。
 
@@ -63,6 +67,7 @@ def build_input_messages(
         last_sent_developer_prompt: 現在の会話チェーンで最後に送信した developer プロンプト
         file_id: 直接分析時に添付する OpenAI File ID
         sent_file_ids: 現在の会話チェーンで送信済みの File ID 集合
+        enable_explicit_cache_breakpoint: GPT-5.6+ 向けに明示的キャッシュブレークポイントを付与するか
 
     Returns:
         tuple[list[InputMessage], str | None, str | None]:
@@ -73,10 +78,60 @@ def build_input_messages(
     normalized_prompt = system_prompt.strip()
     sent_developer_prompt: str | None = None
     attached_file_id: str | None = None
+    bp = PromptCacheBreakpoint(mode="explicit") if enable_explicit_cache_breakpoint else None
 
-    should_send_developer = bool(normalized_prompt) and (
-        prev_response_id is None or normalized_prompt != last_sent_developer_prompt
-    )
+    if prev_response_id is None:
+        if file_id is not None:
+            if normalized_prompt:
+                messages.append(
+                    InputMessage(
+                        role="developer",
+                        content=[InputTextContent(type="input_text", text=SHARED_BASE_PROMPT)],
+                    )
+                )
+            messages.append(
+                InputMessage(
+                    role="user",
+                    content=[
+                        InputFileContent(type="input_file", file_id=file_id),
+                        InputTextContent(
+                            type="input_text",
+                            text="Reference document attached.",
+                            prompt_cache_breakpoint=bp,
+                        ),
+                    ],
+                )
+            )
+            attached_file_id = file_id
+            if normalized_prompt:
+                messages.append(
+                    InputMessage(
+                        role="developer",
+                        content=[InputTextContent(type="input_text", text=normalized_prompt)],
+                    )
+                )
+                sent_developer_prompt = normalized_prompt
+            messages.append(InputMessage(role="user", content=[InputTextContent(type="input_text", text=user_input)]))
+        else:
+            if normalized_prompt:
+                combined_dev = f"{SHARED_BASE_PROMPT}\n\n{normalized_prompt}"
+                messages.append(
+                    InputMessage(
+                        role="developer",
+                        content=[
+                            InputTextContent(
+                                type="input_text",
+                                text=combined_dev,
+                                prompt_cache_breakpoint=bp,
+                            )
+                        ],
+                    )
+                )
+                sent_developer_prompt = normalized_prompt
+            messages.append(InputMessage(role="user", content=[InputTextContent(type="input_text", text=user_input)]))
+        return messages, sent_developer_prompt, attached_file_id
+
+    should_send_developer = bool(normalized_prompt) and normalized_prompt != last_sent_developer_prompt
     if should_send_developer:
         messages.append(
             InputMessage(
@@ -86,7 +141,7 @@ def build_input_messages(
         )
         sent_developer_prompt = normalized_prompt
 
-    should_attach_file = bool(file_id) and (prev_response_id is None or file_id not in sent_file_ids)
+    should_attach_file = bool(file_id) and file_id not in sent_file_ids
     user_contents: list[InputTextContent | InputFileContent] = []
     if should_attach_file and file_id is not None:
         user_contents.append(InputFileContent(type="input_file", file_id=file_id))
@@ -284,8 +339,8 @@ class AppState:
             return
 
         user_query = (
-            f"添付された有価証券報告書 (PDF) を精読し、「{mode_name}」の分析観点に基づき、"
-            "事実と数値の証拠を引用しながら詳細な分析レポートを作成してください。"
+            "Analyze the attached Annual Securities Report (PDF) per the developer instructions "
+            "and write the report in Japanese with exact page and section citations."
         )
         await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
 
@@ -308,6 +363,7 @@ class AppState:
 
         # 1. ツール構成 (RAG または直接分析)
         tools: list[Any] | None = None
+        vs_id: str | None = None
         use_rag = self.config.analysis_method == AnalysisMethod.RAG or self.config.use_file_search
 
         if use_rag:
@@ -351,6 +407,7 @@ class AppState:
                     await self._notify()
                     return
 
+        explicit_cache = supports_explicit_prompt_cache(self.config.model)
         req_input, sent_developer_prompt, attached_file_id = build_input_messages(
             user_input,
             system_prompt,
@@ -358,7 +415,15 @@ class AppState:
             last_sent_developer_prompt=self._last_sent_developer_prompt,
             file_id=file_id,
             sent_file_ids=frozenset(self._sent_file_ids),
+            enable_explicit_cache_breakpoint=explicit_cache,
         )
+
+        if file_id:
+            prompt_cache_key = f"syukatsu:pdf:{file_id}"
+        elif use_rag and vs_id:
+            prompt_cache_key = f"syukatsu:rag:{vs_id}"
+        else:
+            prompt_cache_key = "syukatsu:chat"
 
         self.is_processing = True
         self.status_message = f"{self.config.model} ({self.config.reasoning_effort}) で分析中..."
@@ -375,6 +440,8 @@ class AppState:
                 input=req_input,
                 reasoning=ReasoningOptions(effort=self.config.reasoning_effort),
                 previous_response_id=prev_id,
+                prompt_cache_key=prompt_cache_key,
+                prompt_cache_options=PromptCacheOptions(mode="implicit", ttl="30m") if explicit_cache else None,
                 tools=tools,
                 stream=True,
                 max_output_tokens=AppConfigDefaults.DEFAULT_MAX_OUTPUT_TOKENS,

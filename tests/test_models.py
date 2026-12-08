@@ -23,11 +23,14 @@ from src.models import (
     InputFileContent,
     InputMessage,
     InputTextContent,
+    PromptCacheBreakpoint,
+    PromptCacheOptions,
     ResponseRequestPayload,
     StreamTextDelta,
     StreamUsage,
     UserConfig,
     ViewMode,
+    supports_explicit_prompt_cache,
 )
 
 
@@ -231,3 +234,45 @@ def test_stream_usage_cache_write_defaults() -> None:
     assert usage.cache_write_tokens == 0
     assert usage.cache_write_30m_tokens == 0
     assert usage.cache_write_12h_tokens == 0
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("gpt-6.2-sol", True),
+        ("gpt-6.2-astra", True),
+        ("gpt-6-luna", True),
+        ("gpt-5.6-sol", True),
+        ("gpt-5.4", False),
+        ("gpt-4o", False),
+    ],
+)
+def test_supports_explicit_prompt_cache(model: str, expected: bool) -> None:
+    """モデル名から明示的プロンプトキャッシュのサポート可否が正しく判定されることを検証します。"""
+    assert supports_explicit_prompt_cache(model) is expected
+
+
+def test_prompt_cache_breakpoint_serialization() -> None:
+    """PromptCacheBreakpoint が None の場合は除外され、設定時は正しくシリアライズされることを検証します。"""
+    plain = InputTextContent(text="hello")
+    assert "prompt_cache_breakpoint" not in plain.model_dump(exclude_none=True)
+
+    with_bp = InputTextContent(
+        text="hello",
+        prompt_cache_breakpoint=PromptCacheBreakpoint(mode="explicit", ttl="12h"),
+    )
+    dumped = with_bp.model_dump(exclude_none=True)
+    assert dumped["prompt_cache_breakpoint"] == {"mode": "explicit", "ttl": "12h"}
+
+
+def test_response_request_payload_prompt_cache_fields() -> None:
+    """ResponseRequestPayload に prompt_cache_key と prompt_cache_options が正しく設定・シリアライズされることを検証します。"""
+    payload = ResponseRequestPayload(
+        model="gpt-6.2-sol",
+        input="Analyze",
+        prompt_cache_key="syukatsu:pdf:file-1",
+        prompt_cache_options=PromptCacheOptions(mode="implicit", ttl="30m"),
+    )
+    dumped = payload.model_dump(exclude_none=True, by_alias=True)
+    assert dumped["prompt_cache_key"] == "syukatsu:pdf:file-1"
+    assert dumped["prompt_cache_options"] == {"mode": "implicit", "ttl": "30m"}

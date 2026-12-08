@@ -19,7 +19,13 @@ import pytest
 from openai import RateLimitError
 
 from src.infrastructure.openai_client import OpenAIClient
-from src.models import ResponseRequestPayload, StreamResponseCreated, StreamTextDelta, StreamUsage
+from src.models import (
+    PromptCacheOptions,
+    ResponseRequestPayload,
+    StreamResponseCreated,
+    StreamTextDelta,
+    StreamUsage,
+)
 
 
 @pytest.mark.asyncio
@@ -149,3 +155,29 @@ async def test_process_response_completed_with_dict_and_fallback() -> None:
     assert result.cache_write_tokens == 1200
     assert result.cache_write_30m_tokens == 1200
     assert result.cache_write_12h_tokens == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_analysis_forwards_prompt_cache_options_in_extra_body() -> None:
+    """stream_analysis が prompt_cache_options を extra_body に転送し prompt_cache_key を維持することを検証します。"""
+    client = OpenAIClient("test-key")
+    captured_params: dict[str, object] = {}
+
+    async def fake_execute_stream(request_params: dict[str, object]):  # type: ignore[no-untyped-def]
+        captured_params.update(request_params)
+        yield StreamResponseCreated(response_id="resp_cache_test")
+
+    client._execute_stream = fake_execute_stream  # type: ignore[method-assign]
+
+    payload = ResponseRequestPayload(
+        model="gpt-6.2-sol",
+        input="Test query",
+        prompt_cache_key="syukatsu:pdf:file-123",
+        prompt_cache_options=PromptCacheOptions(mode="implicit", ttl="30m"),
+    )
+    events = [ev async for ev in client.stream_analysis(payload)]
+
+    assert len(events) == 1
+    assert "prompt_cache_options" not in captured_params
+    assert captured_params["prompt_cache_key"] == "syukatsu:pdf:file-123"
+    assert captured_params["extra_body"] == {"prompt_cache_options": {"mode": "implicit", "ttl": "30m"}}

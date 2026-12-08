@@ -91,6 +91,11 @@ class OpenAIClient:
         """
         try:
             request_params = payload.model_dump(exclude_none=True, by_alias=True)
+            prompt_cache_options = request_params.pop("prompt_cache_options", None)
+            if prompt_cache_options is not None:
+                extra_body = dict(request_params.get("extra_body") or {})
+                extra_body["prompt_cache_options"] = prompt_cache_options
+                request_params["extra_body"] = extra_body
             log.info("Starting async stream analysis", model=payload.model)
 
             async for result in self._execute_stream(request_params):

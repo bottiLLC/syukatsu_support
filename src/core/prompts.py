@@ -19,8 +19,16 @@ log = structlog.get_logger()
 # --- Analysis Mode Constants ---
 MODE_FINANCIAL: Final[str] = "財務分析"
 MODE_HUMAN_CAPITAL: Final[str] = "人的資本分析"
+MODE_GAKUCHIKA: Final[str] = "ガクチカ添削"
 MODE_ENTRY_SHEET: Final[str] = "志望動機検討"
 MODE_NO_PROMPT: Final[str] = "システムプロンプトなし"
+
+SHARED_BASE_PROMPT: Final[str] = (
+    "Output in Japanese using strict GitHub Flavored Markdown (headings, bullets, tables; no unformatted plain text). "
+    "When referencing documents, cite exact sources as [P.<num> <Exact Japanese Section Name>] at sentence end; "
+    "never emit internal citation tokens (e.g., filecite, turn*file*). "
+    "Be evidence-based, dense, and free of filler."
+)
 
 # 旧分析モード名との後方互換マッピング
 LEGACY_MODE_MAPPING: Final[MappingProxyType[str, str]] = MappingProxyType(
@@ -72,7 +80,7 @@ class PromptManager:
 
         # 本番ファイルが存在しない場合の最小限のフェイルセーフ
         self._prompts = {
-            MODE_FINANCIAL: "設定ファイルが見つかりません。",
+            MODE_FINANCIAL: "Prompt configuration file not found.",
             MODE_NO_PROMPT: "",
         }
 

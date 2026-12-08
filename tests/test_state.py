@@ -21,10 +21,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.core.prompts import SHARED_BASE_PROMPT
 from src.models import (
     AnalysisMethod,
     InputFileContent,
     InputTextContent,
+    PromptCacheBreakpoint,
+    PromptCacheOptions,
     ResponseRequestPayload,
     StreamError,
     StreamResponseCreated,
@@ -40,6 +43,7 @@ from src.state import AppState, build_input_messages
         "last_sent_dev",
         "file_id",
         "sent_files",
+        "enable_bp",
         "expected_roles",
         "expected_has_file",
         "expected_sent_dev",
@@ -47,11 +51,24 @@ from src.state import AppState, build_input_messages
     ),
     [
         # Turn 1: プロンプトあり・PDFなし
-        ("財務分析ルール", None, None, None, frozenset(), ["developer", "user"], False, "財務分析ルール", None),
+        ("財務分析ルール", None, None, None, frozenset(), False, ["developer", "user"], False, "財務分析ルール", None),
         # Turn 1: プロンプト空（「システムプロンプトなし」）
-        ("   ", None, None, None, frozenset(), ["user"], False, None, None),
-        # Turn 1: プロンプトあり・PDFあり
-        ("財務分析ルール", None, None, "file-1", frozenset(), ["developer", "user"], True, "財務分析ルール", "file-1"),
+        ("   ", None, None, None, frozenset(), False, ["user"], False, None, None),
+        # Turn 1: プロンプトあり・PDFあり -> [base_dev, file_user, mode_dev, query_user]
+        (
+            "財務分析ルール",
+            None,
+            None,
+            "file-1",
+            frozenset(),
+            True,
+            ["developer", "user", "developer", "user"],
+            True,
+            "財務分析ルール",
+            "file-1",
+        ),
+        # Turn 1: プロンプト空・PDFあり -> [file_user, query_user]
+        ("", None, None, "file-1", frozenset(), True, ["user", "user"], True, None, "file-1"),
         # Turn 2: 同一プロンプト・同一PDF -> developer も input_file も省略
         (
             "財務分析ルール",
@@ -59,6 +76,7 @@ from src.state import AppState, build_input_messages
             "財務分析ルール",
             "file-1",
             frozenset({"file-1"}),
+            True,
             ["user"],
             False,
             None,
@@ -71,6 +89,7 @@ from src.state import AppState, build_input_messages
             "財務分析ルール",
             "file-1",
             frozenset({"file-1"}),
+            True,
             ["developer", "user"],
             False,
             "新ルール",
@@ -83,13 +102,14 @@ from src.state import AppState, build_input_messages
             "財務分析ルール",
             "file-2",
             frozenset({"file-1"}),
+            True,
             ["user"],
             True,
             None,
             "file-2",
         ),
         # Turn 2: プロンプト空
-        ("", "resp_1", "財務分析ルール", None, frozenset(), ["user"], False, None, None),
+        ("", "resp_1", "財務分析ルール", None, frozenset(), False, ["user"], False, None, None),
     ],
 )
 def test_build_input_messages(
@@ -98,6 +118,7 @@ def test_build_input_messages(
     last_sent_dev: str | None,
     file_id: str | None,
     sent_files: frozenset[str],
+    enable_bp: bool,
     expected_roles: list[str],
     expected_has_file: bool,
     expected_sent_dev: str | None,
@@ -111,16 +132,17 @@ def test_build_input_messages(
         last_sent_developer_prompt=last_sent_dev,
         file_id=file_id,
         sent_file_ids=sent_files,
+        enable_explicit_cache_breakpoint=enable_bp,
     )
 
     assert [m.role for m in msgs] == expected_roles
     assert sent_dev == expected_sent_dev
     assert attached_file == expected_attached_file
 
+    has_file = any(isinstance(c, InputFileContent) for m in msgs for c in m.content)
+    assert has_file is expected_has_file
     user_msg = msgs[-1]
     assert user_msg.role == "user"
-    has_file = any(isinstance(c, InputFileContent) for c in user_msg.content)
-    assert has_file is expected_has_file
     assert any(isinstance(c, InputTextContent) and c.text == "質問テキスト" for c in user_msg.content)
 
 
@@ -161,8 +183,11 @@ async def test_handle_submit_multiturn_developer_and_pdf_dedup(tmp_path: Path) -
     assert len(captured_payloads) == 1
     p1 = captured_payloads[0]
     assert isinstance(p1.input, list)
-    assert [m.role for m in p1.input] == ["developer", "user"]
+    assert [m.role for m in p1.input] == ["developer", "user", "developer", "user"]
+    assert p1.input[0].content[0] == InputTextContent(text=SHARED_BASE_PROMPT)
     assert any(isinstance(c, InputFileContent) and c.file_id == "file-abc" for c in p1.input[1].content)
+    assert p1.prompt_cache_key == "syukatsu:pdf:file-abc"
+    assert p1.prompt_cache_options == PromptCacheOptions(mode="implicit", ttl="30m")
     assert state.config.last_response_id == "resp_1"
     assert state._last_sent_developer_prompt == "システム指示A"
     assert state._sent_file_ids == {"file-abc"}
@@ -189,7 +214,7 @@ async def test_handle_submit_multiturn_developer_and_pdf_dedup(tmp_path: Path) -
     p3 = captured_payloads[2]
     assert p3.previous_response_id is None
     assert isinstance(p3.input, list)
-    assert [m.role for m in p3.input] == ["developer", "user"]
+    assert [m.role for m in p3.input] == ["developer", "user", "developer", "user"]
     assert any(isinstance(c, InputFileContent) and c.file_id == "file-abc" for c in p3.input[1].content)
     assert mock_client.upload_file.call_count == 1
 
@@ -216,3 +241,30 @@ async def test_handle_submit_error_does_not_mark_sent_state() -> None:
     assert state.config.last_response_id is None
     assert state._last_sent_developer_prompt is None
     assert state._sent_file_ids == set()
+
+
+def test_cross_mode_prefix_identical_for_same_pdf() -> None:
+    """同一 PDF に対して異なる分析モードを切り替えた場合でも先頭プレフィックスが完全一致することを検証します。"""
+    msgs_financial, _, _ = build_input_messages(
+        "Analyze financial report",
+        "Financial Analysis Mode Prompt",
+        prev_response_id=None,
+        last_sent_developer_prompt=None,
+        file_id="file-shared-pdf",
+        enable_explicit_cache_breakpoint=True,
+    )
+    msgs_hr, _, _ = build_input_messages(
+        "Analyze HR report",
+        "Human Capital Analysis Mode Prompt",
+        prev_response_id=None,
+        last_sent_developer_prompt=None,
+        file_id="file-shared-pdf",
+        enable_explicit_cache_breakpoint=True,
+    )
+
+    assert msgs_financial[0].model_dump() == msgs_hr[0].model_dump()
+    assert msgs_financial[1].model_dump() == msgs_hr[1].model_dump()
+    bp = msgs_financial[1].content[1]
+    assert isinstance(bp, InputTextContent)
+    assert bp.prompt_cache_breakpoint == PromptCacheBreakpoint(mode="explicit")
+    assert msgs_financial[2].model_dump() != msgs_hr[2].model_dump()
