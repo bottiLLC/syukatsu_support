@@ -67,6 +67,46 @@ VSVersionInfo(
     output_path.write_text(content, encoding="utf-8")
 
 
+def write_dpi_manifest(output_path: Path, version_tuple: tuple[int, int, int, int]) -> None:
+    """PyInstaller 用の PerMonitorV2 DPI 対応 Win32 マニフェストファイルを生成します。"""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    ver_str = ".".join(str(x) for x in version_tuple)
+    content = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="syukatsu-support" version="{ver_str}" processorArchitecture="amd64" />
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{{e2011457-1546-43c5-a5fe-008deee3d3f0}}" />
+      <supportedOS Id="{{35138b9a-5d96-4fbd-8e2d-a2440225f93a}}" />
+      <supportedOS Id="{{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}}" />
+      <supportedOS Id="{{1f676c76-80e1-4239-95bb-83d0f6d0da78}}" />
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}" />
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"""
+    output_path.write_text(content, encoding="utf-8")
+
+
 def _compute_pe_checksum(data: bytes, checksum_offset: int) -> int:
     """Windows PE チェックサム (16-bit one's complement fold + file length) を計算します。"""
     padded = data + (b"\x00" if len(data) % 2 else b"")
@@ -155,6 +195,7 @@ def main() -> None:
     target_exe = dist_bundle_dir / "syukatsu-support.exe"
     icon_file = project_dir / "assets" / "app.ico"
     version_info_file = project_dir / "build" / "version_info.txt"
+    manifest_file = project_dir / "build" / "syukatsu-support.exe.manifest"
 
     print("=" * 60)
     print("  SYUKATSU Support - Executable Build & Verification Script")
@@ -183,6 +224,8 @@ def main() -> None:
     version_tuple = read_project_version(project_dir)
     write_version_info(version_info_file, version_tuple)
     print(f"[INFO] Version Info: {'.'.join(str(x) for x in version_tuple)} -> {version_info_file}")
+    write_dpi_manifest(manifest_file, version_tuple)
+    print(f"[INFO] Win32 DPI Manifest: {manifest_file}")
 
     # 3. PyInstaller ビルド実行 (--onedir)
     print("[3/5] Preparing Flet Desktop client & executing PyInstaller build...")
@@ -248,6 +291,11 @@ def main() -> None:
         perm_dll = dist_bundle_dir / "_internal" / "flet_client" / "permission_handler_windows_plugin.dll"
         if neutralize_permission_handler_plugin(perm_dll):
             print("[INFO] Neutralized permission_handler_windows_plugin.dll (disabled startup Geolocator).")
+
+        if b"PerMonitorV2" not in target_exe.read_bytes():
+            print(f"[ERROR] PerMonitorV2 RT_MANIFEST not embedded in: {target_exe}")
+            sys.exit(1)
+        print("[INFO] Confirmed PerMonitorV2 RT_MANIFEST embedded in syukatsu-support.exe.")
 
         print("[INFO] Running frozen executable smoke test...")
         with tempfile.TemporaryDirectory() as tmp_dir:

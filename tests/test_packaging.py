@@ -309,6 +309,46 @@ def test_neutralize_permission_handler_plugin_patches_export_and_strips_signatur
     assert build.neutralize_permission_handler_plugin(dll_path) is False
 
 
+def test_write_dpi_manifest_contains_required_elements(tmp_path: Path) -> None:
+    """write_dpi_manifest が PerMonitorV2・asInvoker・Windows 10/11 compatibility を含むことを検証します。"""
+    manifest_path = tmp_path / "syukatsu-support.exe.manifest"
+    build.write_dpi_manifest(manifest_path, (2, 4, 0, 0))
+
+    root = ET.parse(manifest_path).getroot()
+    ns = {
+        "asm1": "urn:schemas-microsoft-com:asm.v1",
+        "asm3": "urn:schemas-microsoft-com:asm.v3",
+        "compat": "urn:schemas-microsoft-com:compatibility.v1",
+        "ws2005": "http://schemas.microsoft.com/SMI/2005/WindowsSettings",
+        "ws2016": "http://schemas.microsoft.com/SMI/2016/WindowsSettings",
+    }
+    identity = root.find("asm1:assemblyIdentity", ns)
+    assert identity is not None
+    assert identity.get("name") == "syukatsu-support"
+    assert identity.get("version") == "2.4.0.0"
+
+    exec_level = root.find("asm3:trustInfo/asm3:security/asm3:requestedPrivileges/asm3:requestedExecutionLevel", ns)
+    assert exec_level is not None
+    assert exec_level.get("level") == "asInvoker"
+
+    supported_ids = {
+        el.get("Id") for el in root.findall("compat:compatibility/compat:application/compat:supportedOS", ns)
+    }
+    assert "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" in supported_ids
+
+    dpi_aware = root.find("asm3:application/asm3:windowsSettings/ws2005:dpiAware", ns)
+    assert dpi_aware is not None
+    assert dpi_aware.text == "true/pm"
+
+    dpi_awareness = root.find("asm3:application/asm3:windowsSettings/ws2016:dpiAwareness", ns)
+    assert dpi_awareness is not None
+    assert dpi_awareness.text == "PerMonitorV2"
+
+    long_path = root.find("asm3:application/asm3:windowsSettings/ws2016:longPathAware", ns)
+    assert long_path is not None
+    assert long_path.text == "true"
+
+
 def test_app_smoke_test(tmp_path: Path) -> None:
     """app.run_smoke_test が正常系で status=ok の JSON レポートを出力することを検証します。"""
     report_path = tmp_path / "smoke_report.json"

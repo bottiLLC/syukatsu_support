@@ -57,6 +57,7 @@ flet_client_tree = (
 )
 
 version_file = Path('build/version_info.txt')
+manifest_file = Path('build/syukatsu-support.exe.manifest')
 
 a = Analysis(
     ['app.py'],
@@ -104,6 +105,7 @@ exe = EXE(
     entitlements_file=None,
     icon=str(icon_path) if icon_path.exists() else None,
     version=str(version_file) if version_file.exists() else None,
+    manifest=str(manifest_file) if manifest_file.exists() else None,
 )
 
 coll = COLLECT(
