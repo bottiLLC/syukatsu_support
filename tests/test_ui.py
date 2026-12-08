@@ -156,7 +156,10 @@ async def test_ui_api_key_sync_status() -> None:
 
 
 @pytest.mark.asyncio
-async def test_preset_submit_resets_context_and_suppresses_user_prompt(tmp_path: object) -> None:
+async def test_preset_submit_resets_context_and_suppresses_user_prompt(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """かんたんモードのプリセット実行時にコンテキストがリセットされユーザープロンプト表示が抑制されることを検証します。"""
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
@@ -195,7 +198,7 @@ async def test_preset_submit_resets_context_and_suppresses_user_prompt(tmp_path:
             }
         )
 
-    state.handle_submit = mock_handle_submit  # type: ignore[assignment]
+    monkeypatch.setattr(state, "handle_submit", mock_handle_submit)
 
     from src.core.prompts import MODE_FINANCIAL
 
