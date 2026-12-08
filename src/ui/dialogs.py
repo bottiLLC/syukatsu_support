@@ -22,6 +22,9 @@ from typing import Any, Literal
 
 import flet as ft
 
+from src import APP_VERSION
+from src.core.utils import get_api_key_storage_label
+
 
 def open_info_or_error_dialog(
     page: ft.Page,
@@ -52,7 +55,7 @@ def open_info_or_error_dialog(
                 "開発者にメールで連絡",
                 url=(
                     "mailto:info@botti.yokohama?subject=SYUKATSU Support エラー報告"
-                    "&body=※先ほど保存したエラーログを添付してください / アプリVer: 最新 / OS: Windows"
+                    f"&body=※先ほど保存したエラーログを添付してください / アプリVer: v{APP_VERSION} / OS: Windows"
                 ),
             ),
         )
@@ -116,7 +119,7 @@ def open_api_key_dialog(
                     ft.Text("お持ちの OpenAI APIキー (sk-...) を入力してください。"),
                     key_input,
                     ft.Text(
-                        "※APIキーは本PC内（./data）に暗号化保存され、外部送信されません。",
+                        f"※APIキーは{get_api_key_storage_label()}に暗号化保存され、外部送信されません。",
                         size=11,
                         color=ft.Colors.GREY_600,
                     ),

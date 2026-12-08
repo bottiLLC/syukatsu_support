@@ -2,10 +2,10 @@
 
 A Flet-based desktop AI assistant for analyzing corporate disclosure documents (such as securities reports / 有価証券報告書) and generating financial, human capital, and job-hunting strategy reports using the OpenAI Responses API.
 
-![Python](https://img.shields.io/badge/python-3.14%20%7C%203.13-blue.svg)
+![Python](https://img.shields.io/badge/python-3.14-blue.svg)
 ![Code Style: Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)
 ![Type Checked: mypy](https://www.mypy-lang.org/static/mypy_badge.svg)
-![Flet](https://img.shields.io/badge/Flet-0.82.2-blue.svg)
+![Flet](https://img.shields.io/badge/Flet-1.1.4-blue.svg)
 ![Pydantic](https://img.shields.io/badge/Pydantic-v2-e92063.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
 

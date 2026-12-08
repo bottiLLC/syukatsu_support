@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import os
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
 
@@ -31,6 +32,17 @@ for pkg in ('flet', 'flet_desktop', 'docx'):
     binaries += pkg_binaries
     hiddenimports += pkg_hiddenimports
 
+# Flet 1.1.4+ Windows Desktop クライアントバイナリをオフライン同梱
+_flet_client_env = os.environ.get('FLET_BUNDLE_CLIENT_DIR', '').strip()
+if _flet_client_env:
+    _flet_client_dir = Path(_flet_client_env)
+else:
+    import flet_desktop
+
+    _flet_client_dir = flet_desktop.ensure_client_cached() / 'flet'
+if (_flet_client_dir / 'flet.exe').is_file():
+    datas.append((str(_flet_client_dir), 'flet_client'))
+
 version_file = Path('build/version_info.txt')
 
 a = Analysis(
@@ -42,7 +54,17 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        'tkinter',
+        '_tkinter',
+        'pytest',
+        'mypy',
+        'ruff',
+        'hypothesis',
+        'vulture',
+        'respx',
+        'coverage',
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

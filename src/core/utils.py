@@ -47,6 +47,13 @@ def get_log_dir() -> Path:
     return get_app_data_dir() / "logs"
 
 
+def get_api_key_storage_label() -> str:
+    """UIの保存先注記に表示する、実行環境に応じたAPIキー保存先ラベルを返します。"""
+    if is_frozen():
+        return "本PC内のアプリ専用領域"
+    return "本PC内（./data）"
+
+
 def get_resource_path(relative_path: str | Path) -> Path:
     """PyInstaller実行時と通常開発時のリソース絶対パスを取得します。
 

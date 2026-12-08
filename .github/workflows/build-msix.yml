@@ -15,6 +15,11 @@ on:
         description: "Partner Center PublisherDisplayName (optional)"
         required: false
         default: ""
+      strict_identity:
+        description: "Fail if Partner Center Identity/Publisher are still placeholders"
+        type: boolean
+        required: false
+        default: false
   release:
     types: [published]
 
@@ -28,10 +33,10 @@ jobs:
       - name: Set up Python & uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --frozen
 
       - name: Run unit tests
         run: uv run pytest -q
@@ -44,7 +49,14 @@ jobs:
           MSIX_IDENTITY_NAME: ${{ inputs.identity_name || secrets.MSIX_IDENTITY_NAME }}
           MSIX_PUBLISHER: ${{ inputs.publisher || secrets.MSIX_PUBLISHER }}
           MSIX_PUBLISHER_DISPLAY_NAME: ${{ inputs.publisher_display_name || secrets.MSIX_PUBLISHER_DISPLAY_NAME }}
-        run: uv run python package_msix.py
+          STRICT_IDENTITY: ${{ github.event_name == 'release' || inputs.strict_identity == true }}
+        shell: pwsh
+        run: |
+          if ($env:STRICT_IDENTITY -eq "true") {
+            uv run python package_msix.py --strict-identity
+          } else {
+            uv run python package_msix.py
+          }
 
       - name: Upload MSIX and Bundle Artifacts
         uses: actions/upload-artifact@v4

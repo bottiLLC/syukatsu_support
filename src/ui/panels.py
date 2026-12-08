@@ -24,6 +24,7 @@ from typing import Any
 import flet as ft
 
 from src.core.prompts import MODE_ENTRY_SHEET, MODE_FINANCIAL, MODE_HUMAN_CAPITAL
+from src.core.utils import get_api_key_storage_label
 from src.models import AnalysisMethod, AppConfigDefaults, ViewMode
 from src.state import AppState
 from src.styles import UI_COLORS
@@ -356,7 +357,7 @@ def build_advanced_panel(
     )
     api_key_btn = ft.Button("登録", on_click=on_register_key)
     api_key_disclaimer = ft.Text(
-        "※APIキーは本PC内（./data）に暗号化保存され、外部送信されません。",
+        f"※APIキーは{get_api_key_storage_label()}に暗号化保存され、外部送信されません。",
         color=ft.Colors.GREY_600,
         size=10.5,
     )

@@ -24,6 +24,7 @@ from typing import Any, Literal, cast
 
 import flet as ft
 
+from src import APP_VERSION
 from src.core.prompts import MODE_FINANCIAL
 from src.core.utils import clean_citation_markers, extract_markdown_content, get_resource_path
 from src.models import AnalysisMethod, AppConfigDefaults, ReasoningEffort, ViewMode
@@ -53,7 +54,7 @@ class SyukatsuSupportApp:
         """SyukatsuSupportApp を初期化し、UIを構築します。"""
         self.page = page
         self.state = state
-        self.page.title = "SYUKATSU Support - 合同会社ぼっち (v2.3.0)"
+        self.page.title = f"SYUKATSU Support - 合同会社ぼっち (v{APP_VERSION})"
         self.page.padding = ft.Padding(12, 8, 12, 8)
         self.page.theme_mode = ft.ThemeMode.LIGHT
         self.page.window.width = 1200

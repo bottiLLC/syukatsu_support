@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -13,6 +14,13 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
+
+from src.core.utils import get_resource_path, is_frozen
+
+if is_frozen() and not os.environ.get("FLET_VIEW_PATH"):
+    _bundled_flet = get_resource_path("flet_client")
+    if (_bundled_flet / "flet.exe").is_file():
+        os.environ["FLET_VIEW_PATH"] = str(_bundled_flet)
 
 import flet as ft
 

@@ -12,10 +12,12 @@ import sys
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Final
 
 _APPX_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
 _UAP_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10"
 _RESCAP_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+PLACEHOLDER_PUBLISHERS: Final[frozenset[str]] = frozenset({"CN=BottiLLC"})
 
 
 def find_makeappx() -> Path | None:
@@ -43,7 +45,12 @@ def read_msix_version(project_dir: Path) -> str:
     return f"{'.'.join(parts)}.0"
 
 
-def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> None:
+def is_placeholder_identity(identity_name: str, publisher: str) -> bool:
+    """Partner Center 発行前のプレースホルダ ID / Publisher が残っているか判定します。"""
+    return not identity_name.strip() or not publisher.strip() or publisher.strip() in PLACEHOLDER_PUBLISHERS
+
+
+def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tuple[str, str, str]:
     """ステージング用の AppxManifest.xml を生成し、バージョンおよび環境変数由来の ID を反映します。"""
     ET.register_namespace("", _APPX_NS)
     ET.register_namespace("uap", _UAP_NS)
@@ -51,6 +58,10 @@ def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> No
 
     tree = ET.parse(manifest_src)
     root = tree.getroot()
+
+    identity_name = ""
+    publisher = ""
+    publisher_display_name = ""
 
     identity = root.find(f"{{{_APPX_NS}}}Identity")
     if identity is not None:
@@ -61,15 +72,20 @@ def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> No
             identity.set("Name", env_name)
         if env_publisher:
             identity.set("Publisher", env_publisher)
+        identity_name = identity.get("Name", "")
+        publisher = identity.get("Publisher", "")
 
     props = root.find(f"{{{_APPX_NS}}}Properties")
     if props is not None:
         pub_disp = props.find(f"{{{_APPX_NS}}}PublisherDisplayName")
         env_pub_disp = os.environ.get("MSIX_PUBLISHER_DISPLAY_NAME", "").strip()
-        if pub_disp is not None and env_pub_disp:
-            pub_disp.text = env_pub_disp
+        if pub_disp is not None:
+            if env_pub_disp:
+                pub_disp.text = env_pub_disp
+            publisher_display_name = pub_disp.text or ""
 
     tree.write(manifest_dst, encoding="utf-8", xml_declaration=True)
+    return identity_name, publisher, publisher_display_name
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -79,6 +95,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--stage-only",
         action="store_true",
         help="MakeAppx.exe を実行せず、dist/msix_stage/ のステージング構成のみ作成して終了します。",
+    )
+    parser.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="既存の dist/syukatsu-support/ が存在しても build.py を再実行して最新バンドルを作成します。",
+    )
+    parser.add_argument(
+        "--strict-identity",
+        action="store_true",
+        help="Partner Center 用の正式な Identity/Publisher が未設定（プレースホルダ）の場合にエラー終了します。",
     )
     return parser.parse_args(argv)
 
@@ -101,8 +127,9 @@ def main(argv: list[str] | None = None) -> None:
 
     # 1. --onedir 実行可能バンドルの確認・ビルド
     print("[1/5] Verifying --onedir executable bundle...")
-    if not target_exe.exists():
-        print("[INFO] Executable bundle not found in dist/syukatsu-support/. Triggering build.py...")
+    if args.rebuild or not target_exe.exists():
+        reason = "--rebuild specified" if args.rebuild else "Executable bundle not found"
+        print(f"[INFO] {reason}. Triggering build.py...")
         res = subprocess.run([sys.executable, str(project_dir / "build.py")], cwd=project_dir)
         if res.returncode != 0:
             print("[ERROR] Build failed. Aborting packaging.")
@@ -135,8 +162,22 @@ def main(argv: list[str] | None = None) -> None:
     shutil.copytree(bundle_dir, stage_dir)
 
     msix_version = read_msix_version(project_dir)
-    prepare_manifest(manifest_src, stage_dir / "AppxManifest.xml", msix_version)
+    identity_name, publisher, publisher_display_name = prepare_manifest(
+        manifest_src, stage_dir / "AppxManifest.xml", msix_version
+    )
     print(f"[INFO] Manifest Version synced: {msix_version}")
+    print(f"[INFO] Manifest Identity: Name={identity_name}, Publisher={publisher}, Display={publisher_display_name}")
+
+    if is_placeholder_identity(identity_name, publisher):
+        msg = (
+            "AppxManifest.xml にプレースホルダの Publisher/Identity が使用されています。"
+            "Partner Center 提出用パッケージを作成するには環境変数 "
+            "MSIX_IDENTITY_NAME / MSIX_PUBLISHER を設定してください。"
+        )
+        if args.strict_identity:
+            print(f"[ERROR] {msg}")
+            sys.exit(1)
+        print(f"[WARNING] {msg}")
 
     assets_stage = stage_dir / "assets"
     assets_stage.mkdir(exist_ok=True)

@@ -24,7 +24,8 @@
 ## 5. お問い合わせ先
 本ポリシーおよび本アプリのプライバシーに関するお問い合わせは、以下までご連絡ください。
 - 提供元: 合同会社ぼっち (bottiLLC)
-- サポート窓口: GitHub リポジトリの Issues（https://github.com/）
+- サポート窓口: GitHub リポジトリの Issues（https://github.com/bottiLLC/syukatsu_support/issues）
+- お問い合わせメール: info@botti.yokohama
 
 ## 6. プライバシーポリシーの改定
 当方は、法令の改正やアプリの機能変更等に応じて、本ポリシーを予告なく改定することがあります。改定後のポリシーは本ページに掲載した時点から効力を生じるものとします。

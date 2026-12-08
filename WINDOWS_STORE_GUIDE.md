@@ -58,7 +58,8 @@ uv run python package_msix.py --stage-only
 
 # 4. 正規 MSIX パッケージの生成（Windows 10/11 SDK の MakeAppx.exe が必要）
 #    Partner Center の ID を反映する場合は環境変数を設定してから実行
-uv run python package_msix.py
+#    --rebuild で既存バンドルを強制再ビルド、--strict-identity で仮IDのままでの生成を防止
+uv run python package_msix.py --rebuild --strict-identity
 ```
 
 > [!NOTE]
@@ -73,13 +74,14 @@ uv run python package_msix.py
    - **カテゴリ**: `ビジネス & 生産性 (Business & Productivity)` / `教育 (Education)`
    - **価格と提供状況**: 無料（Free）
    - **年齢区分**: 外部 AI 通信に関するアンケートへ回答
-   - **プライバシーポリシー URL**: [PRIVACY_POLICY.md](file:///e:/Python/syukatsu_Support/PRIVACY_POLICY.md) を公開した Web URL（GitHub Pages 等）を指定
+   - **プライバシーポリシー URL**: [PRIVACY_POLICY.md](file:///e:/Python/syukatsu_Support/PRIVACY_POLICY.md) を公開した HTTPS Web URL（GitHub Pages 等）を指定（必須）
    - **機能宣言 (Capabilities)**: `internetClient`, `runFullTrust`（[AppxManifest.xml](file:///e:/Python/syukatsu_Support/AppxManifest.xml) に定義済み）
    - **ストアアセット画像**: `assets/` 配下の PNG 画像およびアプリ画面スクリーンショット（1920x1080 等）を 1 枚以上添付
 3. **審査担当者向けメモ（Notes for certification）** に以下を記載することを推奨します:
    ```text
    本アプリはユーザー自身の OpenAI API キー（BYOK）を入力して動作するデスクトップクライアントです。
    起動直後の画面確認・UI 操作は API キー未入力の状態でも可能ですが、AI 分析機能を実行する場合は OpenAI API キーが必要です。
+   runFullTrust 機能は、Python + Flet フレームワークを PyInstaller でパッケージ化した Win32 / Desktop Bridge デスクトップアプリケーションとして実行するために使用しています。
    また、本アプリは GNU GPL v3 ライセンスで公開されています。
    ```
 

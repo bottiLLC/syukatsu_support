@@ -102,9 +102,20 @@ def main() -> None:
     print(f"[INFO] Version Info: {'.'.join(str(x) for x in version_tuple)} -> {version_info_file}")
 
     # 3. PyInstaller ビルド実行 (--onedir)
-    print("[3/5] Executing PyInstaller build via 'uv run pyinstaller build_exe.spec -y'...")
+    print("[3/5] Preparing Flet Desktop client & executing PyInstaller build...")
+    build_env = os.environ.copy()
+    if os.name == "nt":
+        import flet_desktop
+
+        client_dir = flet_desktop.ensure_client_cached() / "flet"
+        if not (client_dir / "flet.exe").is_file():
+            print(f"[ERROR] Flet Desktop client executable not found in: {client_dir}")
+            sys.exit(1)
+        build_env["FLET_BUNDLE_CLIENT_DIR"] = str(client_dir)
+        print(f"[INFO] Flet Desktop Client: {client_dir}")
+
     cmd = ["uv", "run", "pyinstaller", "build_exe.spec", "-y"]
-    result = subprocess.run(cmd, cwd=project_dir)
+    result = subprocess.run(cmd, cwd=project_dir, env=build_env)
 
     if result.returncode != 0:
         print("\n[ERROR] PyInstaller build failed with exit code:", result.returncode)
@@ -121,12 +132,15 @@ def main() -> None:
     print(f"[SUCCESS] Executable created: {target_exe}")
     print(f"[INFO] Bundle Total Size: {total_mb:.2f} MB")
 
-    # 5. 同梱リソース検証 (system_prompts.json / python-docx default.docx)
+    # 5. 同梱リソース検証 (system_prompts.json / python-docx default.docx / flet.exe / app.ico)
     print("\n[5/5] Verifying bundled runtime resources...")
     required_bundled = [
         dist_bundle_dir / "_internal" / "data" / "system_prompts.json",
         dist_bundle_dir / "_internal" / "docx" / "templates" / "default.docx",
+        dist_bundle_dir / "_internal" / "assets" / "app.ico",
     ]
+    if os.name == "nt":
+        required_bundled.append(dist_bundle_dir / "_internal" / "flet_client" / "flet.exe")
     missing = [p for p in required_bundled if not p.exists()]
     if missing:
         for path in missing:
