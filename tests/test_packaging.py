@@ -35,8 +35,8 @@ def test_app_version_matches_pyproject() -> None:
 
 def test_read_project_and_msix_versions() -> None:
     """build.py と package_msix.py のバージョン変換が 4 桁 Windows 形式になることを検証します。"""
-    assert build.read_project_version(PROJECT_ROOT) == (2, 4, 0, 0)
-    assert package_msix.read_msix_version(PROJECT_ROOT) == "2.4.0.0"
+    assert build.read_project_version(PROJECT_ROOT) == (2, 4, 1, 0)
+    assert package_msix.read_msix_version(PROJECT_ROOT) == "2.4.1.0"
 
 
 def test_prepare_manifest_applies_env_and_version(
@@ -55,7 +55,7 @@ def test_prepare_manifest_applies_env_and_version(
     identity_name, publisher, display_name = package_msix.prepare_manifest(
         manifest_src,
         manifest_dst,
-        "2.4.0.0",
+        "2.4.1.0",
     )
 
     assert identity_name == "12345BottiLLC.SyukatsuSupport"
@@ -70,7 +70,7 @@ def test_prepare_manifest_applies_env_and_version(
     root = ET.parse(manifest_dst).getroot()
     identity = root.find("appx:Identity", ns)
     assert identity is not None
-    assert identity.get("Version") == "2.4.0.0"
+    assert identity.get("Version") == "2.4.1.0"
     assert identity.get("Name") == "12345BottiLLC.SyukatsuSupport"
     assert identity.get("Publisher") == "CN=11111111-2222-3333-4444-555555555555"
 
@@ -174,7 +174,7 @@ def _create_valid_staging_dir(stage_dir: Path) -> None:
     package_msix.prepare_manifest(
         PROJECT_ROOT / "AppxManifest.xml",
         stage_dir / "AppxManifest.xml",
-        "2.4.0.0",
+        "2.4.1.0",
     )
 
 
@@ -312,7 +312,7 @@ def test_neutralize_permission_handler_plugin_patches_export_and_strips_signatur
 def test_write_dpi_manifest_contains_required_elements(tmp_path: Path) -> None:
     """write_dpi_manifest が PerMonitorV2・asInvoker・Windows 10/11 compatibility を含むことを検証します。"""
     manifest_path = tmp_path / "syukatsu-support.exe.manifest"
-    build.write_dpi_manifest(manifest_path, (2, 4, 0, 0))
+    build.write_dpi_manifest(manifest_path, (2, 4, 1, 0))
 
     root = ET.parse(manifest_path).getroot()
     ns = {
@@ -325,7 +325,7 @@ def test_write_dpi_manifest_contains_required_elements(tmp_path: Path) -> None:
     identity = root.find("asm1:assemblyIdentity", ns)
     assert identity is not None
     assert identity.get("name") == "syukatsu-support"
-    assert identity.get("version") == "2.4.0.0"
+    assert identity.get("version") == "2.4.1.0"
 
     exec_level = root.find("asm3:trustInfo/asm3:security/asm3:requestedPrivileges/asm3:requestedExecutionLevel", ns)
     assert exec_level is not None
@@ -399,7 +399,7 @@ def _build_minimal_pe64_with_rt_manifest(manifest_xml: bytes) -> bytes:
 def test_extract_pe_rt_manifest_parses_rsrc_directory(tmp_path: Path) -> None:
     """extract_pe_rt_manifest が PE .rsrc から RT_MANIFEST XML を抽出できることを検証します。"""
     manifest_path = tmp_path / "app.manifest"
-    build.write_dpi_manifest(manifest_path, (2, 4, 0, 0))
+    build.write_dpi_manifest(manifest_path, (2, 4, 1, 0))
     manifest_bytes = manifest_path.read_bytes()
 
     exe_path = tmp_path / "dummy.exe"
