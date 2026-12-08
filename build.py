@@ -187,6 +187,69 @@ def neutralize_permission_handler_plugin(dll_path: Path) -> bool:
     return True
 
 
+def extract_pe_rt_manifest(pe_path: Path) -> bytes:
+    """PE ファイルの .rsrc リソースディレクトリから RT_MANIFEST (Type=24) のバイト列を抽出します。"""
+    data = pe_path.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    num_sec = struct.unpack_from("<H", data, pe + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+    opt_off = pe + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic not in (0x10B, 0x20B):
+        raise ValueError(f"Unsupported PE magic 0x{magic:x} in {pe_path}")
+
+    dd_off = opt_off + (112 if magic == 0x20B else 96)
+    rsrc_rva, rsrc_sz = struct.unpack_from("<II", data, dd_off + 2 * 8)
+    if rsrc_rva == 0 or rsrc_sz == 0:
+        raise ValueError(f"Missing PE resource directory in {pe_path}")
+
+    sec_off = opt_off + opt_size
+    sections: list[tuple[int, int, int]] = []
+    for i in range(num_sec):
+        entry = sec_off + i * 40
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, entry + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr))
+
+    def rva_to_offset(rva: int) -> int:
+        for va, vs, rp in sections:
+            if va <= rva < va + vs:
+                return rp + (rva - va)
+        raise ValueError(f"RVA 0x{rva:x} outside PE sections in {pe_path}")
+
+    rsrc_off = rva_to_offset(rsrc_rva)
+
+    def iter_entries(dir_off: int) -> list[tuple[int, int]]:
+        num_named, num_id = struct.unpack_from("<HH", data, dir_off + 12)
+        entries: list[tuple[int, int]] = []
+        base = dir_off + 16
+        for idx in range(num_named + num_id):
+            name_or_id, offset_to_data = struct.unpack_from("<II", data, base + idx * 8)
+            entries.append((name_or_id, offset_to_data))
+        return entries
+
+    manifest_type_off: int | None = None
+    for name_or_id, offset_to_data in iter_entries(rsrc_off):
+        if name_or_id == 24 and (offset_to_data & 0x80000000):
+            manifest_type_off = rsrc_off + (offset_to_data & 0x7FFFFFFF)
+            break
+    if manifest_type_off is None:
+        raise ValueError(f"RT_MANIFEST (type 24) not found in {pe_path}")
+
+    name_entries = iter_entries(manifest_type_off)
+    if not name_entries or not (name_entries[0][1] & 0x80000000):
+        raise ValueError(f"RT_MANIFEST name directory missing in {pe_path}")
+    lang_dir_off = rsrc_off + (name_entries[0][1] & 0x7FFFFFFF)
+
+    lang_entries = iter_entries(lang_dir_off)
+    if not lang_entries or (lang_entries[0][1] & 0x80000000):
+        raise ValueError(f"RT_MANIFEST data entry missing in {pe_path}")
+    data_entry_off = rsrc_off + lang_entries[0][1]
+
+    data_rva, data_size = struct.unpack_from("<II", data, data_entry_off)
+    data_off = rva_to_offset(data_rva)
+    return data[data_off : data_off + data_size]
+
+
 def main() -> None:
     """PyInstaller (--onedir) を使用して実行可能バイナリ群の自動ビルドと検証を実行します。"""
     project_dir = Path(__file__).resolve().parent
@@ -292,7 +355,8 @@ def main() -> None:
         if neutralize_permission_handler_plugin(perm_dll):
             print("[INFO] Neutralized permission_handler_windows_plugin.dll (disabled startup Geolocator).")
 
-        if b"PerMonitorV2" not in target_exe.read_bytes():
+        rt_manifest = extract_pe_rt_manifest(target_exe)
+        if b"PerMonitorV2" not in rt_manifest or b"true/pm" not in rt_manifest:
             print(f"[ERROR] PerMonitorV2 RT_MANIFEST not embedded in: {target_exe}")
             sys.exit(1)
         print("[INFO] Confirmed PerMonitorV2 RT_MANIFEST embedded in syukatsu-support.exe.")

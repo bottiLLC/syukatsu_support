@@ -349,6 +349,93 @@ def test_write_dpi_manifest_contains_required_elements(tmp_path: Path) -> None:
     assert long_path.text == "true"
 
 
+def _build_minimal_pe64_with_rt_manifest(manifest_xml: bytes) -> bytes:
+    """テスト用の最小 PE64 バイナリ（.rsrc に RT_MANIFEST を格納）を生成します。"""
+    pe_off = 0x80
+    opt_off = pe_off + 24
+    opt_size = 0xF0
+    sec_hdr_off = opt_off + opt_size
+    rsrc_raw_off = 0x200
+    rsrc_va = 0x1000
+
+    # 3-level Resource Directory: Type(24) -> ID(1) -> Lang(1033) -> DataEntry -> manifest_xml
+    # Level 1 (0x00): 16 + 8 = 24 bytes
+    # Level 2 (0x18): 16 + 8 = 24 bytes
+    # Level 3 (0x30): 16 + 8 = 24 bytes
+    # Leaf DataEntry (0x48): 16 bytes
+    # Manifest payload (0x58): len(manifest_xml)
+    payload_rel = 0x58
+    rsrc_size = max(0x200, payload_rel + len(manifest_xml))
+
+    buf = bytearray(rsrc_raw_off + rsrc_size)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_off)
+    buf[pe_off : pe_off + 4] = b"PE\x00\x00"
+    struct.pack_into("<HH", buf, pe_off + 4, 0x8664, 1)
+    struct.pack_into("<HH", buf, pe_off + 20, opt_size, 0x0022)
+    struct.pack_into("<H", buf, opt_off, 0x20B)
+
+    dd_off = opt_off + 112
+    struct.pack_into("<II", buf, dd_off + 2 * 8, rsrc_va, rsrc_size)
+
+    buf[sec_hdr_off : sec_hdr_off + 8] = b".rsrc\x00\x00\x00"
+    struct.pack_into("<IIII", buf, sec_hdr_off + 8, rsrc_size, rsrc_va, rsrc_size, rsrc_raw_off)
+
+    # Level 1: Type = 24 (RT_MANIFEST) -> subdir at 0x18
+    struct.pack_into("<HH", buf, rsrc_raw_off + 12, 0, 1)
+    struct.pack_into("<II", buf, rsrc_raw_off + 16, 24, 0x80000000 | 0x18)
+    # Level 2: ID = 1 -> subdir at 0x30
+    struct.pack_into("<HH", buf, rsrc_raw_off + 0x18 + 12, 0, 1)
+    struct.pack_into("<II", buf, rsrc_raw_off + 0x18 + 16, 1, 0x80000000 | 0x30)
+    # Level 3: Lang = 1033 -> leaf at 0x48
+    struct.pack_into("<HH", buf, rsrc_raw_off + 0x30 + 12, 0, 1)
+    struct.pack_into("<II", buf, rsrc_raw_off + 0x30 + 16, 1033, 0x48)
+    # Leaf IMAGE_RESOURCE_DATA_ENTRY
+    struct.pack_into("<II", buf, rsrc_raw_off + 0x48, rsrc_va + payload_rel, len(manifest_xml))
+    buf[rsrc_raw_off + payload_rel : rsrc_raw_off + payload_rel + len(manifest_xml)] = manifest_xml
+    return bytes(buf)
+
+
+def test_extract_pe_rt_manifest_parses_rsrc_directory(tmp_path: Path) -> None:
+    """extract_pe_rt_manifest が PE .rsrc から RT_MANIFEST XML を抽出できることを検証します。"""
+    manifest_path = tmp_path / "app.manifest"
+    build.write_dpi_manifest(manifest_path, (2, 4, 0, 0))
+    manifest_bytes = manifest_path.read_bytes()
+
+    exe_path = tmp_path / "dummy.exe"
+    exe_path.write_bytes(_build_minimal_pe64_with_rt_manifest(manifest_bytes))
+
+    extracted = build.extract_pe_rt_manifest(exe_path)
+    assert b"PerMonitorV2" in extracted
+    assert b"true/pm" in extracted
+
+
+def test_built_exe_rt_manifest_contains_per_monitor_v2() -> None:
+    """ビルド後の syukatsu-support.exe の PE リソース (RT_MANIFEST) に PerMonitorV2 が含まれることを検証します。"""
+    built_exe = PROJECT_ROOT / "dist" / "syukatsu-support" / "syukatsu-support.exe"
+    if not built_exe.is_file():
+        pytest.skip("Built syukatsu-support.exe not found; run build.py first.")
+
+    rt_manifest = build.extract_pe_rt_manifest(built_exe)
+    root = ET.fromstring(rt_manifest)
+    ns = {
+        "asm3": "urn:schemas-microsoft-com:asm.v3",
+        "ws2005": "http://schemas.microsoft.com/SMI/2005/WindowsSettings",
+        "ws2016": "http://schemas.microsoft.com/SMI/2016/WindowsSettings",
+    }
+    dpi_awareness = root.find("asm3:application/asm3:windowsSettings/ws2016:dpiAwareness", ns)
+    assert dpi_awareness is not None
+    assert dpi_awareness.text == "PerMonitorV2"
+
+    dpi_aware = root.find("asm3:application/asm3:windowsSettings/ws2005:dpiAware", ns)
+    assert dpi_aware is not None
+    assert dpi_aware.text == "true/pm"
+
+    exec_level = root.find("asm3:trustInfo/asm3:security/asm3:requestedPrivileges/asm3:requestedExecutionLevel", ns)
+    assert exec_level is not None
+    assert exec_level.get("level") == "asInvoker"
+
+
 def test_app_smoke_test(tmp_path: Path) -> None:
     """app.run_smoke_test が正常系で status=ok の JSON レポートを出力することを検証します。"""
     report_path = tmp_path / "smoke_report.json"
