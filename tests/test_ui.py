@@ -15,7 +15,7 @@
 
 """UIコンポーネントおよびFletシリアライゼーションの単体テスト。"""
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import flet as ft
 import msgpack  # type: ignore[import-untyped]
@@ -130,7 +130,7 @@ async def test_ui_api_key_dialog_horizontal_and_compact() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ui_api_key_sync_status() -> None:
+async def test_ui_api_key_sync_status(monkeypatch: pytest.MonkeyPatch) -> None:
     """APIキー設定状態の反映と『登録完了』緑色表示への同期を検証します。"""
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
@@ -138,6 +138,7 @@ async def test_ui_api_key_sync_status() -> None:
 
     state = AppState()
     state.config.api_key = None
+    monkeypatch.setattr(state, "refresh_vector_stores", AsyncMock())
 
     app = SyukatsuSupportApp(page, state)
     await app._sync_from_state()

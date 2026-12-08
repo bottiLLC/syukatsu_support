@@ -33,16 +33,30 @@ from src.core.utils import get_log_dir
 
 DEFAULT_LOG_DIR: Final[Path] = get_log_dir()
 DEFAULT_LOG_FILE: Final[Path] = DEFAULT_LOG_DIR / "app.log"
-_SUPPRESSED_SOCKET_ERRORS: Final[tuple[str, ...]] = ("WinError 10054", "event loop self pipe")
+_SUPPRESSED_SOCKET_ERRORS: Final[tuple[str, ...]] = (
+    "WinError 10054",
+    "WinError 10022",
+    "event loop self pipe",
+)
 
 
 class _SuppressBenignSocketErrorFilter(logging.Filter):
     """Windows環境での無害な非同期ソケット切断ログを抑制するフィルタ。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """抑制対象メッセージを含まないレコードのみ通過させます。"""
+        """抑制対象メッセージまたは例外を含まないレコードのみ通過させます。"""
         msg = record.getMessage()
-        return not any(pattern in msg for pattern in _SUPPRESSED_SOCKET_ERRORS)
+        if any(pattern in msg for pattern in _SUPPRESSED_SOCKET_ERRORS):
+            return False
+
+        if record.exc_info and record.exc_info[1] is not None:
+            exc = record.exc_info[1]
+            if getattr(exc, "winerror", None) in (10022, 10054):
+                return False
+            if any(pattern in str(exc) for pattern in _SUPPRESSED_SOCKET_ERRORS):
+                return False
+
+        return True
 
 
 def setup_logging(log_file: Path | None = None) -> None:

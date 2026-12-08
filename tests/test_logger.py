@@ -78,3 +78,25 @@ def test_setup_logging_handles_none_stdout(tmp_path: Path, monkeypatch: pytest.M
 
     assert log_path.exists()
     assert "gui_started" in log_path.read_text(encoding="utf-8")
+
+
+def test_setup_logging_suppresses_winerror_10022_in_exc_info(tmp_path: Path) -> None:
+    """ProactorEventLoop 終了時の WinError 10022 が exc_info 経由でも抑制されることを検証します。"""
+    log_path = tmp_path / "logs" / "app.log"
+    setup_logging(log_file=log_path)
+
+    asyncio_logger = logging.getLogger("asyncio")
+    try:
+        raise OSError("[WinError 10022] 無効な引数が提供されました。")
+    except OSError as exc:
+        asyncio_logger.error(
+            "Exception in callback _ProactorBasePipeTransport._call_connection_lost()",
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+
+    content = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
+    assert "WinError 10022" not in content
+    assert "_ProactorBasePipeTransport._call_connection_lost" not in content

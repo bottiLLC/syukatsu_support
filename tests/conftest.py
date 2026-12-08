@@ -15,7 +15,19 @@
 
 import os
 import sys
+from pathlib import Path
+
+import pytest
 
 # プロジェクトのルートディレクトリを sys.path に追加
 # これにより、tests ディレクトリから 'src' モジュールをインポートできるようになります
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_persistent_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """テスト実行時に実環境の ./data/config.json や .secret.key が汚染されないよう隔離します。"""
+    isolated_data = tmp_path / "isolated_data"
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", isolated_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", isolated_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", isolated_data / ".secret.key")
