@@ -5,6 +5,7 @@ PyInstaller実行時と通常開発時のパス解決、およびテキスト正
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -26,6 +27,22 @@ _CITATION_PATTERN: Final[re.Pattern[str]] = re.compile(
 def is_frozen() -> bool:
     """PyInstaller等でパッケージ化された実行ファイル環境かどうかを判定します。"""
     return bool(getattr(sys, "frozen", False))
+
+
+def is_msix_packaged() -> bool:
+    """Windows の MSIX / AppX パッケージコンテナ内で実行されているかを判定します。"""
+    if os.name != "nt":
+        return False
+    try:
+        kernel32 = getattr(ctypes, "windll", None)
+        if kernel32 is None:
+            return False
+        length = ctypes.c_uint32(0)
+        result = int(kernel32.kernel32.GetCurrentPackageFullName(ctypes.byref(length), None))
+        # ERROR_SUCCESS (0) または ERROR_INSUFFICIENT_BUFFER (122) ならパッケージIDが存在する
+        return result in (0, 122)
+    except Exception:
+        return False
 
 
 def get_app_data_dir() -> Path:

@@ -114,7 +114,7 @@ def main() -> None:
         build_env["FLET_BUNDLE_CLIENT_DIR"] = str(client_dir)
         print(f"[INFO] Flet Desktop Client: {client_dir}")
 
-    cmd = ["uv", "run", "pyinstaller", "build_exe.spec", "-y"]
+    cmd = [sys.executable, "-m", "PyInstaller", "build_exe.spec", "-y"]
     result = subprocess.run(cmd, cwd=project_dir, env=build_env)
 
     if result.returncode != 0:

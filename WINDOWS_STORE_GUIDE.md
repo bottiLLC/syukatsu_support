@@ -41,6 +41,7 @@
    - `MSIX_IDENTITY_NAME`: Partner Center で取得したパッケージ名
    - `MSIX_PUBLISHER`: Partner Center で取得したパブリッシャー `CN=...`
    - `MSIX_PUBLISHER_DISPLAY_NAME`: パブリッシャー表示名
+   - `MSIX_DISPLAY_NAME`: Partner Center で予約したアプリ表示名（`AppxManifest.xml` の `DisplayName` と完全一致させること）
 2. GitHub の **Actions** タブから **Build Windows MSIX** を選択し、**Run workflow** を実行します。
 3. 完了後、Artifacts から `syukatsu-support-windows-msix` をダウンロードし、`syukatsu-support.msix` を取得します。
 

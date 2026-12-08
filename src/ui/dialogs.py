@@ -18,12 +18,16 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import flet as ft
 
 from src import APP_VERSION
 from src.core.utils import get_api_key_storage_label
+
+PRIVACY_POLICY_URL: Final[str] = "https://github.com/bottiLLC/syukatsu_support/blob/main/PRIVACY_POLICY.md"
+LICENSE_URL: Final[str] = "https://github.com/bottiLLC/syukatsu_support/blob/main/LICENSE"
+SUPPORT_ISSUES_URL: Final[str] = "https://github.com/bottiLLC/syukatsu_support/issues"
 
 
 def open_info_or_error_dialog(
@@ -234,6 +238,60 @@ def open_save_format_dialog(
             ft.Button("📝 テキスト (.txt)", on_click=select_txt),
             ft.TextButton("キャンセル", on_click=close_format_dlg),
         ],
+        actions_alignment=ft.MainAxisAlignment.END,
+    )
+    page.overlay.append(dlg)
+    dlg.open = True
+    page.update()
+    return dlg
+
+
+def open_about_dialog(page: ft.Page) -> ft.AlertDialog:
+    """アプリ情報（バージョン・プライバシーポリシー・ライセンス・サポート窓口）ダイアログを表示します。"""
+
+    def close_dlg(_ev: ft.Event[ft.TextButton]) -> None:
+        dlg.open = False
+        page.update()
+
+    dlg = ft.AlertDialog(
+        modal=True,
+        title=ft.Text("就職活動サポート AI について", weight=ft.FontWeight.BOLD),
+        content=ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text(f"バージョン: v{APP_VERSION}", weight=ft.FontWeight.W_500),
+                    ft.Text("提供元: 合同会社ぼっち (bottiLLC)"),
+                    ft.Text("ライセンス: GNU General Public License v3.0 (GPL v3)"),
+                    ft.Text(
+                        "本アプリはユーザーが指定した PDF・プロンプト・OpenAI API キーを用いて"
+                        "OpenAI API へ直接通信を行います。開発元サーバーへのデータ収集は行いません。",
+                        size=12,
+                        color=ft.Colors.GREY_700,
+                    ),
+                    ft.Row(
+                        [
+                            ft.TextButton("プライバシーポリシー", url=PRIVACY_POLICY_URL),
+                            ft.TextButton("ライセンス (GPL v3)", url=LICENSE_URL),
+                        ],
+                        wrap=True,
+                    ),
+                    ft.Row(
+                        [
+                            ft.TextButton("サポート窓口 (GitHub Issues)", url=SUPPORT_ISSUES_URL),
+                            ft.TextButton(
+                                "メールで問い合わせ",
+                                url=f"mailto:info@botti.yokohama?subject=SYUKATSU Support v{APP_VERSION} お問い合わせ",
+                            ),
+                        ],
+                        wrap=True,
+                    ),
+                ],
+                tight=True,
+                spacing=8,
+            ),
+            width=520,
+        ),
+        actions=[ft.TextButton("閉じる", on_click=close_dlg)],
         actions_alignment=ft.MainAxisAlignment.END,
     )
     page.overlay.append(dlg)

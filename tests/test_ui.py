@@ -39,7 +39,7 @@ async def test_ui_segmented_button_serialization_integrity() -> None:
     app = SyukatsuSupportApp(page, state)
 
     # AppBar タイトルの検証
-    assert page.appbar.title.value == "就職活動サポートAI（Powerd by gpt-6.2-sol）"
+    assert page.appbar.title.value == "就職活動サポートAI（Powered by gpt-6.2-sol）"
 
     # 1. 初期構築時の selected が list[str] であることの検証
     assert isinstance(app.mode_segment.selected, list)
@@ -211,3 +211,39 @@ async def test_preset_submit_resets_context_and_suppresses_user_prompt(
     # 3. show_user_prompt=False で実行されたこと
     assert len(recorded_calls) == 1
     assert recorded_calls[0]["show_user_prompt"] is False
+
+
+@pytest.mark.asyncio
+async def test_ui_about_dialog_contains_privacy_and_license() -> None:
+    """情報ボタンから About ダイアログが開き、プライバシーポリシーと GPL v3 リンクを含むことを検証します。"""
+    from src import APP_VERSION
+    from src.ui.dialogs import LICENSE_URL, PRIVACY_POLICY_URL
+
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    info_btn = next(c for c in page.appbar.actions if isinstance(c, ft.IconButton))
+    assert info_btn.icon == ft.Icons.INFO_OUTLINE
+    app._on_open_about(MagicMock())
+
+    assert len(page.overlay) == 1
+    dlg = page.overlay[0]
+    assert isinstance(dlg, ft.AlertDialog)
+    assert isinstance(dlg.content, ft.Container)
+    col = dlg.content.content
+    assert isinstance(col, ft.Column)
+
+    texts = [c.value for c in col.controls if isinstance(c, ft.Text) and c.value]
+    assert any(f"v{APP_VERSION}" in t for t in texts)
+
+    buttons: list[ft.TextButton] = []
+    for c in col.controls:
+        if isinstance(c, ft.Row):
+            buttons.extend(btn for btn in c.controls if isinstance(btn, ft.TextButton))
+    urls = [btn.url for btn in buttons]
+    assert PRIVACY_POLICY_URL in urls
+    assert LICENSE_URL in urls

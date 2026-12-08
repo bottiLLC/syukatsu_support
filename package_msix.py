@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -17,20 +18,45 @@ from typing import Final
 _APPX_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
 _UAP_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10"
 _RESCAP_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+PLACEHOLDER_IDENTITY_NAMES: Final[frozenset[str]] = frozenset({"BottiLLC.SyukatsuSupport"})
 PLACEHOLDER_PUBLISHERS: Final[frozenset[str]] = frozenset({"CN=BottiLLC"})
+REQUIRED_STORE_ASSETS: Final[tuple[str, ...]] = (
+    "StoreLogo.png",
+    "Square44x44Logo.png",
+    "Square150x150Logo.png",
+    "Wide310x150Logo.png",
+    "SplashScreen.png",
+    "StoreLogo.scale-200.png",
+    "Square44x44Logo.scale-200.png",
+    "Square150x150Logo.scale-200.png",
+    "Wide310x150Logo.scale-200.png",
+    "SplashScreen.scale-200.png",
+    "Square44x44Logo.targetsize-24_altform-unplated.png",
+    "Square44x44Logo.targetsize-48_altform-unplated.png",
+)
+
+
+def find_sdk_tool(tool_name: str) -> Path | None:
+    """Windows SDK 内の指定ツール（MakeAppx.exe / MakePri.exe 等）を探索します。"""
+    kits_root = Path(r"C:\Program Files (x86)\Windows Kits\10\bin")
+    if kits_root.exists():
+        candidates = list(kits_root.glob(f"*/x64/{tool_name}"))
+        if candidates:
+            return sorted(candidates)[-1]
+    which_tool = shutil.which(tool_name)
+    if which_tool:
+        return Path(which_tool)
+    return None
 
 
 def find_makeappx() -> Path | None:
     """Windows SDK 内の MakeAppx.exe を探索します。"""
-    kits_root = Path(r"C:\Program Files (x86)\Windows Kits\10\bin")
-    if kits_root.exists():
-        candidates = list(kits_root.glob("*/x64/MakeAppx.exe"))
-        if candidates:
-            return sorted(candidates)[-1]
-    which_makeappx = shutil.which("MakeAppx.exe")
-    if which_makeappx:
-        return Path(which_makeappx)
-    return None
+    return find_sdk_tool("MakeAppx.exe")
+
+
+def find_makepri() -> Path | None:
+    """Windows SDK 内の MakePri.exe を探索します。"""
+    return find_sdk_tool("MakePri.exe")
 
 
 def read_msix_version(project_dir: Path) -> str:
@@ -47,11 +73,19 @@ def read_msix_version(project_dir: Path) -> str:
 
 def is_placeholder_identity(identity_name: str, publisher: str) -> bool:
     """Partner Center 発行前のプレースホルダ ID / Publisher が残っているか判定します。"""
-    return not identity_name.strip() or not publisher.strip() or publisher.strip() in PLACEHOLDER_PUBLISHERS
+    norm_name = identity_name.strip()
+    norm_pub = publisher.strip()
+    return (
+        not norm_name
+        or norm_name in PLACEHOLDER_IDENTITY_NAMES
+        or not norm_pub
+        or norm_pub in PLACEHOLDER_PUBLISHERS
+        or not norm_pub.startswith("CN=")
+    )
 
 
 def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tuple[str, str, str]:
-    """ステージング用の AppxManifest.xml を生成し、バージョンおよび環境変数由来の ID を反映します。"""
+    """ステージング用の AppxManifest.xml を生成し、バージョンおよび環境変数由来の ID / 表示名を反映します。"""
     ET.register_namespace("", _APPX_NS)
     ET.register_namespace("uap", _UAP_NS)
     ET.register_namespace("rescap", _RESCAP_NS)
@@ -75,14 +109,27 @@ def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tu
         identity_name = identity.get("Name", "")
         publisher = identity.get("Publisher", "")
 
+    env_display_name = os.environ.get("MSIX_DISPLAY_NAME", "").strip()
     props = root.find(f"{{{_APPX_NS}}}Properties")
     if props is not None:
+        if env_display_name:
+            disp = props.find(f"{{{_APPX_NS}}}DisplayName")
+            if disp is not None:
+                disp.text = env_display_name
         pub_disp = props.find(f"{{{_APPX_NS}}}PublisherDisplayName")
         env_pub_disp = os.environ.get("MSIX_PUBLISHER_DISPLAY_NAME", "").strip()
         if pub_disp is not None:
             if env_pub_disp:
                 pub_disp.text = env_pub_disp
             publisher_display_name = pub_disp.text or ""
+
+    if env_display_name:
+        apps = root.find(f"{{{_APPX_NS}}}Applications")
+        if apps is not None:
+            for app_elem in apps.findall(f"{{{_APPX_NS}}}Application"):
+                visual = app_elem.find(f"{{{_UAP_NS}}}VisualElements")
+                if visual is not None:
+                    visual.set("DisplayName", env_display_name)
 
     tree.write(manifest_dst, encoding="utf-8", xml_declaration=True)
     return identity_name, publisher, publisher_display_name
@@ -137,14 +184,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # 2. Store Assets の確認
     print("[2/5] Ensuring Windows Store visual assets...")
-    required_assets = [
-        "StoreLogo.png",
-        "Square44x44Logo.png",
-        "Square150x150Logo.png",
-        "Wide310x150Logo.png",
-        "SplashScreen.png",
-    ]
-    missing_assets = [a for a in required_assets if not (assets_src / a).exists()]
+    missing_assets = [a for a in REQUIRED_STORE_ASSETS if not (assets_src / a).exists()]
     if missing_assets:
         print(f"[INFO] Missing assets: {missing_assets}. Generating...")
         res = subprocess.run(
@@ -181,7 +221,7 @@ def main(argv: list[str] | None = None) -> None:
 
     assets_stage = stage_dir / "assets"
     assets_stage.mkdir(exist_ok=True)
-    for asset_name in required_assets:
+    for asset_name in REQUIRED_STORE_ASSETS:
         shutil.copy2(assets_src / asset_name, assets_stage / asset_name)
 
     if args.stage_only:
@@ -189,8 +229,41 @@ def main(argv: list[str] | None = None) -> None:
         print(f"[INFO] Layout Staging Directory: {stage_dir}")
         return
 
-    # 4. MSIX パッケージ生成 (MakeAppx.exe 必須・/nv なし正規検証)
+    # 4. PRI (Package Resource Index) 生成 & MSIX パッケージ生成
     print("[4/5] Packaging into MSIX container via MakeAppx.exe...")
+    makepri_exe = find_makepri()
+    if makepri_exe:
+        print(f"[INFO] Found Windows SDK MakePri: {makepri_exe}")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            priconfig = Path(tmp_dir) / "priconfig.xml"
+            pri_cfg_res = subprocess.run(
+                [str(makepri_exe), "createconfig", "/cf", str(priconfig), "/dq", "ja-JP", "/o"]
+            )
+            if pri_cfg_res.returncode != 0:
+                print(f"[ERROR] MakePri createconfig failed with code {pri_cfg_res.returncode}")
+                sys.exit(pri_cfg_res.returncode)
+            pri_new_res = subprocess.run(
+                [
+                    str(makepri_exe),
+                    "new",
+                    "/pr",
+                    str(stage_dir),
+                    "/cf",
+                    str(priconfig),
+                    "/mn",
+                    str(stage_dir / "AppxManifest.xml"),
+                    "/of",
+                    str(stage_dir / "resources.pri"),
+                    "/o",
+                ]
+            )
+            if pri_new_res.returncode != 0:
+                print(f"[ERROR] MakePri new failed with code {pri_new_res.returncode}")
+                sys.exit(pri_new_res.returncode)
+        print("[INFO] Generated resources.pri for multi-DPI Store assets.")
+    else:
+        print("[WARNING] MakePri.exe not found; skipping resources.pri generation.")
+
     makeappx_exe = find_makeappx()
     if not makeappx_exe:
         print("[ERROR] Windows SDK (MakeAppx.exe) が見つかりません。")

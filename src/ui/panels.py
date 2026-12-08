@@ -107,6 +107,7 @@ def create_ai_markdown_style() -> ft.MarkdownStyleSheet:
 def build_appbar(
     view_mode: ViewMode,
     on_mode_change: Callable[[ft.Event[ft.SegmentedButton]], Awaitable[None]],
+    on_open_about: Callable[[ft.Event[ft.IconButton]], Awaitable[None] | None] | None = None,
 ) -> tuple[ft.AppBar, ft.SegmentedButton]:
     """AppBar 常駐型セグメントボタンによるモード切替ヘッダーを構築します。"""
     mode_segment = ft.SegmentedButton(
@@ -127,21 +128,31 @@ def build_appbar(
         on_change=on_mode_change,
     )
 
+    actions: list[ft.Control] = [
+        ft.Container(
+            content=mode_segment,
+            margin=ft.Margin.only(right=8),
+        )
+    ]
+    if on_open_about is not None:
+        actions.append(
+            ft.IconButton(
+                icon=ft.Icons.INFO_OUTLINE,
+                tooltip="アプリ情報・プライバシーポリシー",
+                on_click=on_open_about,
+            )
+        )
+
     appbar = ft.AppBar(
         leading=ft.Icon(ft.Icons.AUTO_AWESOME, color=ft.Colors.BLUE_600, size=26),
         title=ft.Text(
-            f"就職活動サポートAI（Powerd by {AppConfigDefaults.DEFAULT_MODEL}）",
+            f"就職活動サポートAI（Powered by {AppConfigDefaults.DEFAULT_MODEL}）",
             weight=ft.FontWeight.BOLD,
             size=18,
         ),
         center_title=False,
         bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
-        actions=[
-            ft.Container(
-                content=mode_segment,
-                margin=ft.Margin.only(right=16),
-            )
-        ],
+        actions=actions,
     )
     return appbar, mode_segment
 

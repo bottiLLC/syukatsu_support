@@ -31,6 +31,7 @@ from src.models import AnalysisMethod, AppConfigDefaults, ReasoningEffort, ViewM
 from src.state import AppState
 from src.styles import UI_COLORS
 from src.ui.dialogs import (
+    open_about_dialog,
     open_api_key_dialog,
     open_clear_context_dialog,
     open_high_cost_model_dialog,
@@ -81,7 +82,11 @@ class SyukatsuSupportApp:
 
     def _build_ui(self) -> None:
         """メイン画面の各コンポーネントをレイアウトに配置します。"""
-        appbar, self.mode_segment = build_appbar(self.state.config.view_mode, self._on_mode_change)
+        appbar, self.mode_segment = build_appbar(
+            self.state.config.view_mode,
+            self._on_mode_change,
+            on_open_about=self._on_open_about,
+        )
         self.page.appbar = appbar
 
         simple = build_simple_panel(
@@ -171,6 +176,10 @@ class SyukatsuSupportApp:
             border_radius=5,
         )
         self.page.add(ft.Column([main_row, bottom_bar], expand=True))
+
+    def _on_open_about(self, _e: ft.Event[ft.IconButton]) -> None:
+        """アプリ情報・プライバシーポリシーダイアログを表示します。"""
+        open_about_dialog(self.page)
 
     async def _on_mode_change(self, _e: ft.Event[ft.SegmentedButton]) -> None:
         """AppBarのセグメントボタンによるモード切り替えを処理します。"""

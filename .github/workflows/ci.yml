@@ -34,7 +34,7 @@ jobs:
 
       - name: Type check with Mypy
         run: |
-          mypy src app.py
+          mypy src app.py build.py package_msix.py
 
       - name: Run tests with Pytest and coverage
         run: |

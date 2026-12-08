@@ -20,6 +20,7 @@ from src.core.utils import (
     get_log_dir,
     get_resource_path,
     is_frozen,
+    is_msix_packaged,
 )
 
 
@@ -111,3 +112,8 @@ def test_extract_markdown_content() -> None:
     # 6. 空文字・Noneの安全処理
     assert extract_markdown_content("") == ""
     assert extract_markdown_content(None) == ""
+
+
+def test_is_msix_packaged_false_in_dev() -> None:
+    """通常の開発・テスト環境では is_msix_packaged() が False を返すことを検証します。"""
+    assert is_msix_packaged() is False

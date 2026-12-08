@@ -47,6 +47,7 @@ def test_prepare_manifest_applies_env_and_version(
     monkeypatch.setenv("MSIX_IDENTITY_NAME", "12345BottiLLC.SyukatsuSupport")
     monkeypatch.setenv("MSIX_PUBLISHER", "CN=11111111-2222-3333-4444-555555555555")
     monkeypatch.setenv("MSIX_PUBLISHER_DISPLAY_NAME", "Botti LLC")
+    monkeypatch.setenv("MSIX_DISPLAY_NAME", "Syukatsu Support AI")
 
     identity_name, publisher, display_name = package_msix.prepare_manifest(
         manifest_src,
@@ -59,7 +60,10 @@ def test_prepare_manifest_applies_env_and_version(
     assert display_name == "Botti LLC"
     assert package_msix.is_placeholder_identity(identity_name, publisher) is False
 
-    ns = {"appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+    ns = {
+        "appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
+        "uap": "http://schemas.microsoft.com/appx/manifest/uap/windows10",
+    }
     root = ET.parse(manifest_dst).getroot()
     identity = root.find("appx:Identity", ns)
     assert identity is not None
@@ -67,11 +71,21 @@ def test_prepare_manifest_applies_env_and_version(
     assert identity.get("Name") == "12345BottiLLC.SyukatsuSupport"
     assert identity.get("Publisher") == "CN=11111111-2222-3333-4444-555555555555"
 
+    prop_disp = root.find("appx:Properties/appx:DisplayName", ns)
+    assert prop_disp is not None
+    assert prop_disp.text == "Syukatsu Support AI"
+
+    visual = root.find("appx:Applications/appx:Application/uap:VisualElements", ns)
+    assert visual is not None
+    assert visual.get("DisplayName") == "Syukatsu Support AI"
+
 
 @pytest.mark.parametrize(
     ("identity_name", "publisher", "expected"),
     [
         ("BottiLLC.SyukatsuSupport", "CN=BottiLLC", True),
+        ("BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", True),
+        ("12345BottiLLC.SyukatsuSupport", "BottiLLC", True),
         ("", "CN=11111111-2222-3333-4444-555555555555", True),
         ("12345BottiLLC.SyukatsuSupport", "", True),
         ("12345BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", False),
@@ -80,6 +94,16 @@ def test_prepare_manifest_applies_env_and_version(
 def test_is_placeholder_identity(identity_name: str, publisher: str, expected: bool) -> None:
     """仮の Publisher/Identity が正しく検出されることを検証します。"""
     assert package_msix.is_placeholder_identity(identity_name, publisher) is expected
+
+
+def test_required_store_assets_exist_and_have_valid_png_headers() -> None:
+    """MSIX 提出用の全 Store アセット（通常 + scale-200 + unplated）が assets/ に存在することを検証します。"""
+    assets_dir = PROJECT_ROOT / "assets"
+    for filename in package_msix.REQUIRED_STORE_ASSETS:
+        asset_path = assets_dir / filename
+        assert asset_path.is_file(), f"Missing Store asset: {asset_path}"
+        header = asset_path.read_bytes()[:8]
+        assert header == b"\x89PNG\r\n\x1a\n"
 
 
 def test_api_key_storage_label_frozen_vs_dev(monkeypatch: pytest.MonkeyPatch) -> None:

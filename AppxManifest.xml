@@ -33,11 +33,11 @@
       <uap:VisualElements
         DisplayName="就職活動サポート AI"
         Description="有価証券報告書等の分析・志望動機作成を支援するAI就活アシスタントデスクトップアプリ"
-        BackgroundColor="#2C3E50"
+        BackgroundColor="#FFFFFF"
         Square150x150Logo="assets\Square150x150Logo.png"
         Square44x44Logo="assets\Square44x44Logo.png">
         <uap:DefaultTile Wide310x150Logo="assets\Wide310x150Logo.png" ShortName="就活サポート" />
-        <uap:SplashScreen Image="assets\SplashScreen.png" BackgroundColor="#2C3E50" />
+        <uap:SplashScreen Image="assets\SplashScreen.png" BackgroundColor="#FFFFFF" />
       </uap:VisualElements>
     </Application>
   </Applications>
