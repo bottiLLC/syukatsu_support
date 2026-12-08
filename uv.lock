@@ -1081,7 +1081,6 @@ dependencies = [
     { name = "python-dotenv" },
     { name = "structlog" },
     { name = "tenacity" },
-    { name = "vulture" },
 ]
 
 [package.optional-dependencies]
@@ -1094,6 +1093,7 @@ dev = [
     { name = "pytest-mock" },
     { name = "respx" },
     { name = "ruff" },
+    { name = "vulture" },
 ]
 
 [package.dev-dependencies]
@@ -1107,6 +1107,7 @@ dev = [
     { name = "pytest-mock" },
     { name = "respx" },
     { name = "ruff" },
+    { name = "vulture" },
 ]
 
 [package.metadata]
@@ -1129,7 +1130,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "structlog", specifier = ">=25.5.0" },
     { name = "tenacity" },
-    { name = "vulture", specifier = ">=2.16" },
+    { name = "vulture", marker = "extra == 'dev'", specifier = ">=2.16" },
 ]
 provides-extras = ["dev"]
 
@@ -1144,6 +1145,7 @@ dev = [
     { name = "pytest-mock" },
     { name = "respx" },
     { name = "ruff" },
+    { name = "vulture", specifier = ">=2.16" },
 ]
 
 [[package]]

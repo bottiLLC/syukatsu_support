@@ -22,26 +22,88 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import logging.handlers
 import sys
+from pathlib import Path
+from typing import Final
 
 import structlog
 
+DEFAULT_LOG_DIR: Final[Path] = Path(__file__).resolve().parent.parent.parent / "data" / "logs"
+DEFAULT_LOG_FILE: Final[Path] = DEFAULT_LOG_DIR / "app.log"
+_SUPPRESSED_SOCKET_ERRORS: Final[tuple[str, ...]] = ("WinError 10054", "event loop self pipe")
 
-def setup_logging() -> None:
-    """structlog を使用してアプリケーションのルートロガーを設定します。"""
+
+class _SuppressBenignSocketErrorFilter(logging.Filter):
+    """Windows環境での無害な非同期ソケット切断ログを抑制するフィルタ。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """抑制対象メッセージを含まないレコードのみ通過させます。"""
+        msg = record.getMessage()
+        return not any(pattern in msg for pattern in _SUPPRESSED_SOCKET_ERRORS)
+
+
+def setup_logging(log_file: Path | None = None) -> None:
+    """structlog と標準 logging を使用してコンソールおよび ./data/logs/app.log へのロギングを設定します。"""
     # WindowsコンソールでのUnicodeEncodeErrorを防ぐため、標準出力をUTF-8に強制
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         with contextlib.suppress(Exception):
             sys.stdout.reconfigure(encoding="utf-8")
 
-    structlog.configure(
+    target_log_file = log_file or DEFAULT_LOG_FILE
+    target_log_file.parent.mkdir(parents=True, exist_ok=True)
+
+    shared_processors: list[structlog.types.Processor] = [
+        structlog.stdlib.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso"),
+    ]
+
+    file_formatter = structlog.stdlib.ProcessorFormatter(
+        foreign_pre_chain=shared_processors,
         processors=[
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+            structlog.dev.ConsoleRenderer(colors=False),
+        ],
+    )
+    console_formatter = structlog.stdlib.ProcessorFormatter(
+        foreign_pre_chain=shared_processors,
+        processors=[
+            structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             structlog.dev.ConsoleRenderer(),
         ],
-        wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
+    )
+
+    noise_filter = _SuppressBenignSocketErrorFilter()
+
+    file_handler = logging.handlers.RotatingFileHandler(
+        target_log_file,
+        maxBytes=5 * 1024 * 1024,
+        backupCount=3,
+        encoding="utf-8",
+    )
+    file_handler.setFormatter(file_formatter)
+    file_handler.addFilter(noise_filter)
+
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setFormatter(console_formatter)
+    console_handler.addFilter(noise_filter)
+
+    root_logger = logging.getLogger()
+    for handler in list(root_logger.handlers):
+        root_logger.removeHandler(handler)
+        with contextlib.suppress(Exception):
+            handler.close()
+    root_logger.setLevel(logging.INFO)
+    root_logger.addHandler(file_handler)
+    root_logger.addHandler(console_handler)
+
+    structlog.configure(
+        processors=[
+            *shared_processors,
+            structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
+        ],
+        wrapper_class=structlog.stdlib.BoundLogger,
         context_class=dict,
-        logger_factory=structlog.PrintLoggerFactory(),
+        logger_factory=structlog.stdlib.LoggerFactory(),
         cache_logger_on_first_use=False,
     )

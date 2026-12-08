@@ -14,7 +14,6 @@ dependencies = [
     "structlog>=25.5.0",
     "flet==0.82.2",
     "flet-desktop==0.82.2",
-    "vulture>=2.16",
     "python-docx>=1.2.0",
 ]
 
@@ -28,6 +27,7 @@ dev = [
     "ruff",
     "mypy",
     "pytest-cov",
+    "vulture>=2.16",
 ]
 
 [dependency-groups]
@@ -41,6 +41,7 @@ dev = [
     "mypy",
     "pytest-cov",
     "pyinstaller>=6.19.0",
+    "vulture>=2.16",
 ]
 
 [tool.ruff]
@@ -81,13 +82,6 @@ module = [
     "flet.*",
 ]
 ignore_missing_imports = true
-
-[[tool.mypy.overrides]]
-module = [
-    "src.ui",
-    "src.rag_ui",
-]
-disable_error_code = ["arg-type", "assignment"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "strict"

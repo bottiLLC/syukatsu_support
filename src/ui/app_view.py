@@ -1,0 +1,520 @@
+# Copyright (C) 2026 合同会社ぼっち (bottiLLC)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""就職活動サポートアプリ メインビューおよびイベント配線モジュール。"""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, cast
+
+import flet as ft
+
+from src.core.prompts import MODE_FINANCIAL
+from src.core.utils import clean_citation_markers, extract_markdown_content
+from src.models import AnalysisMethod, AppConfigDefaults, ReasoningEffort, ViewMode
+from src.state import AppState
+from src.styles import UI_COLORS
+from src.ui.dialogs import (
+    open_api_key_dialog,
+    open_clear_context_dialog,
+    open_high_cost_model_dialog,
+    open_info_or_error_dialog,
+    open_save_format_dialog,
+)
+from src.ui.panels import (
+    build_advanced_panel,
+    build_appbar,
+    build_right_panel,
+    build_simple_panel,
+    create_ai_markdown_style,
+)
+from src.ui.report_saver import build_report_filename, save_error_log_file, save_report_file
+
+
+class SyukatsuSupportApp:
+    """就活サポートアプリのメインビューおよびイベント配線を統括するクラス。"""
+
+    def __init__(self, page: ft.Page, state: AppState) -> None:
+        """SyukatsuSupportApp を初期化し、UIを構築します。"""
+        self.page = page
+        self.state = state
+        self.page.title = "SYUKATSU Support - 合同会社ぼっち (v2.3.0)"
+        self.page.padding = ft.Padding(12, 8, 12, 8)
+        self.page.theme_mode = ft.ThemeMode.LIGHT
+        self.page.window.width = 1380
+        self.page.window.height = 980
+
+        self.state.on_state_change = self._sync_from_state
+        self.state.on_text_delta = self._append_log
+        self.state.on_clear_text = self._clear_log
+        self.state.on_error = self._show_error
+        self.state.on_info = self._show_info
+        self.state.on_vs_updated = self._update_vs_combo
+
+        self.chat_list = ft.ListView(expand=True, spacing=10, auto_scroll=True)
+        self.current_ai_message: ft.Markdown | None = None
+        self.current_ai_text: str = ""
+
+        self._build_ui()
+        self.page.run_task(self._sync_from_state)
+
+    def _build_ui(self) -> None:
+        """メイン画面の各コンポーネントをレイアウトに配置します。"""
+        appbar, self.mode_segment = build_appbar(self.state.config.view_mode, self._on_mode_change)
+        self.page.appbar = appbar
+
+        simple = build_simple_panel(
+            self.page,
+            self.state,
+            on_open_api_key_dialog=self._on_open_api_key_dialog,
+            on_pick_pdf=self._on_pick_pdf,
+            on_clear_pdf=self._on_clear_pdf,
+            on_preset_click=self._on_preset_click,
+        )
+        self.simple_panel = simple.panel
+        self.simple_api_icon = simple.api_icon
+        self.simple_api_label = simple.api_label
+        self.simple_api_btn = simple.api_btn
+        self.simple_file_name = simple.file_name
+        self.simple_file_meta = simple.file_meta
+        self.simple_clear_pdf_btn = simple.clear_pdf_btn
+        self.simple_pick_pdf_btn = simple.pick_pdf_btn
+        self.btn_preset_finance = simple.btn_preset_finance
+        self.btn_preset_human_capital = simple.btn_preset_human_capital
+        self.btn_preset_entry_sheet = simple.btn_preset_entry_sheet
+
+        adv = build_advanced_panel(
+            self.state,
+            on_register_key=self._on_register_key,
+            on_pick_pdf=self._on_pick_pdf,
+            on_clear_pdf=self._on_clear_pdf,
+            on_analysis_method_change=self._on_analysis_method_change,
+            on_model_change=self._on_model_change,
+            on_toggle_file_search=self._on_toggle_file_search,
+            on_open_rag_manager=self._on_open_rag_manager,
+            on_prompt_mode_select=self._on_prompt_mode_select,
+            on_clear_context=self._on_clear_context,
+        )
+        self.advanced_panel = adv.panel
+        self.api_key_field = adv.api_key_field
+        self.api_key_btn = adv.api_key_btn
+        self.api_key_disclaimer = adv.api_key_disclaimer
+        self.adv_file_name = adv.file_name
+        self.adv_pick_pdf_btn = adv.pick_pdf_btn
+        self.adv_clear_pdf_btn = adv.clear_pdf_btn
+        self.method_radio = adv.method_radio
+        self.model_combo = adv.model_combo
+        self.reasoning_combo = adv.reasoning_combo
+        self.vs_combo = adv.vs_combo
+        self.use_file_search_cb = adv.use_file_search_cb
+        self.rag_btn = adv.rag_btn
+        self.mode_combo = adv.mode_combo
+        self.sys_prompt_field = adv.sys_prompt_field
+        self.clear_btn = adv.clear_btn
+
+        self.left_panel_container = ft.Container(
+            content=self.simple_panel if self.state.config.view_mode == ViewMode.SIMPLE else self.advanced_panel,
+            width=430,
+        )
+
+        right = build_right_panel(
+            self.state,
+            self.chat_list,
+            on_submit_text=self._on_submit_text,
+            on_submit_button=self._on_submit_button,
+            on_stop_generation=self._on_stop_generation,
+            on_save_log=self._on_save_log,
+        )
+        self.right_column = right.column
+        self.response_id_text = right.response_id_text
+        self.pdf_badge_text = right.pdf_badge_text
+        self.input_field = right.input_field
+        self.send_btn = right.send_btn
+        self.stop_btn = right.stop_btn
+        self.save_btn = right.save_btn
+        self.advanced_input_row = right.advanced_input_row
+        self.simple_actions_row = right.simple_actions_row
+
+        main_row = ft.Row(
+            [self.left_panel_container, ft.VerticalDivider(width=1), self.right_column],
+            expand=True,
+            vertical_alignment=ft.CrossAxisAlignment.START,
+        )
+
+        self.status_text = ft.Text(self.state.status_message, size=12)
+        self.cost_text = ft.Text(self.state.cost_info, size=12)
+        bottom_bar = ft.Container(
+            content=ft.Row([self.status_text, self.cost_text], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            padding=ft.Padding(10, 5, 10, 5),
+            bgcolor=ft.Colors.GREY_200,
+            border_radius=5,
+        )
+        self.page.add(ft.Column([main_row, bottom_bar], expand=True))
+
+    async def _on_mode_change(self, _e: ft.Event[ft.SegmentedButton]) -> None:
+        """AppBarのセグメントボタンによるモード切り替えを処理します。"""
+        if not self.mode_segment.selected:
+            return
+        new_mode = next(iter(self.mode_segment.selected))
+        await self.state.set_view_mode(ViewMode(new_mode))
+
+    async def _on_pick_pdf(self, _e: ft.Event[Any]) -> None:
+        """ファイルピッカーを起動し、有価証券報告書 (PDF) を指定します。"""
+        file_picker = ft.FilePicker()
+        files = await file_picker.pick_files(
+            dialog_title="有価証券報告書 (PDF) を選択",
+            allowed_extensions=["pdf"],
+            allow_multiple=False,
+        )
+        if files and files[0].path:
+            await self.state.set_active_pdf(files[0].path)
+
+    async def _on_clear_pdf(self, _e: ft.Event[Any]) -> None:
+        """選択中の有価証券報告書 (PDF) を解除します。"""
+        await self.state.set_active_pdf(None)
+
+    async def _on_open_api_key_dialog(self, _e: ft.Event[Any]) -> None:
+        """シンプルモード向けのAPIキー入力・設定ダイアログを表示します。"""
+
+        async def handle_save(val: str) -> None:
+            await self.state.update_api_key(val)
+            await self._sync_from_state()
+
+        open_api_key_dialog(
+            self.page,
+            self.state.config.api_key,
+            on_save=handle_save,
+            on_validation_error=self._show_error,
+        )
+
+    async def _on_preset_click(self, mode_name: str) -> None:
+        """シンプルモードのプリセットボタン押下イベントを処理します。"""
+        if self.state.is_processing:
+            return
+        await self.state.handle_preset_submit(mode_name)
+
+    async def _on_analysis_method_change(self, _e: ft.Event[ft.RadioGroup]) -> None:
+        """詳細モードにおける分析方式（直接分析 / RAG）の切り替えを処理します。"""
+        selected_method = cast(AnalysisMethod, self.method_radio.value)
+        await self.state.set_analysis_method(selected_method)
+
+    async def _on_toggle_file_search(self, _e: ft.Event[ft.Checkbox]) -> None:
+        """詳細モードにおけるRAGチェックボックス変更を処理します。"""
+        is_rag = bool(self.use_file_search_cb.value)
+        method = AnalysisMethod.RAG if is_rag else AnalysisMethod.DIRECT
+        self.method_radio.value = method
+        await self.state.set_analysis_method(method)
+
+    async def _sync_from_state(self) -> None:
+        """State の最新値を UI ウィジェットに反映します。"""
+        is_proc = self.state.is_processing
+        current_mode = self.state.config.view_mode
+
+        self.mode_segment.selected = [current_mode.value]
+        if current_mode == ViewMode.SIMPLE:
+            self.left_panel_container.content = self.simple_panel
+            self.simple_actions_row.visible = True
+            self.advanced_input_row.visible = False
+        else:
+            self.left_panel_container.content = self.advanced_panel
+            self.simple_actions_row.visible = False
+            self.advanced_input_row.visible = True
+
+        if self.state.config.api_key:
+            self.simple_api_icon.icon = ft.Icons.CHECK_CIRCLE
+            self.simple_api_icon.color = ft.Colors.GREEN_600
+            self.simple_api_label.value = "登録完了"
+            self.simple_api_label.color = ft.Colors.GREEN_700
+        else:
+            self.simple_api_icon.icon = ft.Icons.WARNING
+            self.simple_api_icon.color = ft.Colors.ORANGE_800
+            self.simple_api_label.value = "APIキー: 未設定 (要登録)"
+            self.simple_api_label.color = ft.Colors.RED_800
+
+        self.api_key_field.value = self.state.config.api_key or ""
+
+        pdf_path = self.state.config.active_pdf_path
+        if pdf_path and Path(pdf_path).exists():
+            p = Path(pdf_path)
+            size_mb = p.stat().st_size / (1024 * 1024)
+            size_str = f"{size_mb:.2f} MB" if size_mb >= 1.0 else f"{p.stat().st_size / 1024:.1f} KB"
+            self.simple_file_name.value = f"📄 {p.name}"
+            self.simple_file_name.color = ft.Colors.BLUE_900
+            self.simple_file_meta.value = f"サイズ: {size_str} | パス: {p.parent.name}/{p.name}"
+            self.simple_clear_pdf_btn.visible = True
+
+            self.adv_file_name.value = f"📄 {p.name} ({size_str})"
+            self.adv_file_name.color = ft.Colors.BLUE_900
+            self.adv_clear_pdf_btn.visible = True
+            self.pdf_badge_text.value = f"[対象PDF: {p.name}]"
+        else:
+            self.simple_file_name.value = "有価証券報告書 (PDF) が未選択です"
+            self.simple_file_name.color = ft.Colors.GREY_800
+            self.simple_file_meta.value = "※下のボタンを押してPDFファイルを選択してください"
+            self.simple_clear_pdf_btn.visible = False
+
+            self.adv_file_name.value = "有報PDF: 未選択"
+            self.adv_file_name.color = ft.Colors.GREY_700
+            self.adv_clear_pdf_btn.visible = False
+            self.pdf_badge_text.value = ""
+
+        self.btn_preset_finance.disabled = is_proc
+        self.btn_preset_human_capital.disabled = is_proc
+        self.btn_preset_entry_sheet.disabled = is_proc
+
+        self.send_btn.disabled = is_proc
+        self.stop_btn.disabled = not is_proc
+        self.input_field.disabled = is_proc
+
+        self.method_radio.value = self.state.config.analysis_method
+        self.use_file_search_cb.value = self.state.config.use_file_search
+
+        self.status_text.value = self.state.status_message
+        self.cost_text.value = self.state.cost_info
+        self.response_id_text.value = f"前回レスポンスID: {self.state.config.last_response_id or 'None'}"
+        self.page.update()
+
+    async def _append_log(self, text: str, tag: str) -> None:
+        """ログビューにメッセージまたはストリーミングテキストを追加します。"""
+        if tag == "user":
+            self.chat_list.controls.append(
+                ft.Container(
+                    content=ft.Text(text, color=UI_COLORS["USER_FG"], selectable=True),
+                    bgcolor=UI_COLORS["USER_BG"],
+                    border_radius=5,
+                    padding=10,
+                    margin=ft.Margin.symmetric(vertical=5),
+                )
+            )
+            self.current_ai_message = None
+        elif tag == "ai":
+            if not self.current_ai_message:
+                self.current_ai_text = text
+                ai_msg = ft.Markdown(
+                    value="",
+                    selectable=True,
+                    extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+                    md_style_sheet=create_ai_markdown_style(),
+                )
+                self.current_ai_message = ai_msg
+                self.chat_list.controls.append(ai_msg)
+            else:
+                self.current_ai_text += text
+
+            raw_content = extract_markdown_content(self.current_ai_text)
+            final_report = re.sub(r"<thought>.*?</thought>", "", raw_content, flags=re.DOTALL)
+            final_report = re.sub(r"<thought>.*", "", final_report, flags=re.DOTALL).strip()
+            final_report = clean_citation_markers(final_report) or ""
+            self.current_ai_message.value = final_report
+        elif tag == "error":
+            self.chat_list.controls.append(ft.Text(text, color=ft.Colors.RED, selectable=True))
+            self.current_ai_message = None
+        elif tag == "info":
+            self.chat_list.controls.append(ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True))
+            self.current_ai_message = None
+
+        self.page.update()
+
+    async def _clear_log(self) -> None:
+        """チャットログの表示をクリアします。"""
+        self.chat_list.controls.clear()
+        self.current_ai_message = None
+        self.current_ai_text = ""
+        self.page.update()
+
+    async def _show_error(self, title: str, msg: str) -> None:
+        """エラーダイアログを表示します。"""
+        self._show_dialog(title, msg, is_error=True)
+
+    async def _show_info(self, title: str, msg: str) -> None:
+        """情報ダイアログを表示します。"""
+        self._show_dialog(title, msg, is_error=False)
+
+    def _show_dialog(self, title: str, msg: str, is_error: bool = False) -> None:
+        """ダイアログを表示する共通ルーチン。"""
+
+        async def save_error() -> None:
+            file_picker = ft.FilePicker()
+            timestamp = datetime.now(UTC).astimezone().strftime("%Y%m%d_%H%M")
+            path = await file_picker.save_file(file_name=f"{timestamp}_error_log.txt", allowed_extensions=["txt"])
+            if path:
+                save_error_log_file(title, msg, Path(path))
+                await self._show_info("保存完了", f"エラーログを保存しました:\n{path}")
+
+        open_info_or_error_dialog(
+            self.page,
+            title,
+            msg,
+            is_error=is_error,
+            on_save_error=save_error if is_error else None,
+        )
+
+    async def _update_vs_combo(self, values: list[str]) -> None:
+        """Vector Store のドロップダウン選択肢を更新します。"""
+        self.vs_combo.options = [ft.dropdown.Option(val) for val in values]
+        current = self.state.config.current_vector_store_id
+
+        found = False
+        if current:
+            for val in values:
+                if current in val:
+                    self.vs_combo.value = val
+                    found = True
+                    break
+        if not found and values:
+            self.vs_combo.value = None
+
+        self.page.update()
+
+    async def _on_model_change(self, _e: ft.Event[ft.Dropdown]) -> None:
+        """モデル変更イベントを処理し、推論強度選択肢の動的切替および高額モデル選択時の警告を行います。"""
+        selected_model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
+
+        if selected_model == "gpt-6-luna":
+            opts = ["max", "xhigh", "high", "medium", "low", "none"]
+        else:
+            opts = ["max", "xhigh", "high", "medium", "low"]
+            if self.reasoning_combo.value == "none":
+                self.reasoning_combo.value = "medium"
+                self.state.config.reasoning_effort = "medium"
+
+        self.reasoning_combo.options = [ft.dropdown.Option(o) for o in opts]
+        if self.reasoning_combo.value not in opts:
+            self.reasoning_combo.value = opts[0]
+            self.state.config.reasoning_effort = cast(ReasoningEffort, opts[0])
+
+        if selected_model == "gpt-6.2-astra":
+
+            def cancel_change() -> None:
+                self.model_combo.value = AppConfigDefaults.DEFAULT_MODEL
+                self.reasoning_combo.options = [
+                    ft.dropdown.Option(o) for o in ["max", "xhigh", "high", "medium", "low"]
+                ]
+                if self.reasoning_combo.value == "none":
+                    self.reasoning_combo.value = "medium"
+                    self.state.config.reasoning_effort = "medium"
+                self.state.config.model = AppConfigDefaults.DEFAULT_MODEL
+
+            open_high_cost_model_dialog(self.page, selected_model, on_cancel=cancel_change)
+
+        await self._sync_to_state()
+        self.page.update()
+
+    async def _sync_to_state(self) -> None:
+        """UIコンポーネントの入力値を State へ同期します。"""
+        self.state.config.model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
+        raw_effort = self.reasoning_combo.value or AppConfigDefaults.DEFAULT_REASONING
+        valid_efforts = (
+            ["max", "xhigh", "high", "medium", "low", "none"]
+            if self.state.config.model == "gpt-6-luna"
+            else ["max", "xhigh", "high", "medium", "low"]
+        )
+        if raw_effort in valid_efforts:
+            self.state.config.reasoning_effort = cast(ReasoningEffort, raw_effort)
+        else:
+            self.state.config.reasoning_effort = (
+                "medium" if raw_effort == "none" else AppConfigDefaults.DEFAULT_REASONING
+            )
+        self.state.config.system_prompt_mode = self.mode_combo.value or MODE_FINANCIAL
+        self.state.config.use_file_search = self.use_file_search_cb.value or False
+        self.state.config.current_vector_store_id = self.vs_combo.value
+        self.state.save_config()
+
+    async def _on_register_key(self, _e: ft.Event[ft.Button]) -> None:
+        """APIキー登録ボタンイベントを処理します。"""
+        await self.state.update_api_key((self.api_key_field.value or "").strip())
+
+    async def _on_prompt_mode_select(self, _e: ft.Event[ft.Dropdown]) -> None:
+        """プロンプトモード選択イベントを処理します。"""
+        mode = self.mode_combo.value or ""
+        self.sys_prompt_field.value = self.state.get_system_prompt(mode)
+        await self._sync_to_state()
+        self.page.update()
+
+    async def _on_clear_context(self, _e: ft.Event[ft.Button]) -> None:
+        """コンテキスト消去確認モーダルを表示します。"""
+        open_clear_context_dialog(self.page, on_confirm=self.state.clear_context)
+
+    async def _on_save_log(self, _e: ft.Event[ft.Button]) -> None:
+        """レポートログ保存ダイアログを開き、Word (.docx) またはテキスト (.txt) として出力します。"""
+        text_content = ""
+        for control in self.chat_list.controls:
+            if hasattr(control, "content") and hasattr(control.content, "value"):
+                text_content += str(control.content.value) + "\n\n"
+            elif hasattr(control, "value"):
+                text_content += str(control.value) + "\n\n"
+
+        if not text_content.strip():
+            await self._show_info("通知", "保存するレポート内容がありません。")
+            return
+
+        async def save_as_format(file_type: Literal["docx", "txt"]) -> None:
+            file_picker = ft.FilePicker()
+            path = await file_picker.save_file(
+                dialog_title=f"レポートの保存先を選択 ({file_type.upper()})",
+                file_name=build_report_filename(file_type),
+                allowed_extensions=[file_type],
+            )
+            if not path:
+                return
+
+            try:
+                save_report_file(text_content, Path(path), file_type)
+                label = "Wordレポート" if file_type == "docx" else "テキストレポート"
+                await self._show_info("保存完了", f"{label}を保存しました:\n{path}")
+            except Exception as ex:
+                await self._show_error("保存エラー", f"ファイルの保存に失敗しました:\n{ex}")
+
+        open_save_format_dialog(self.page, on_select_format=save_as_format)
+
+    async def _start_generation(self) -> None:
+        """分析リクエストを開始し、非同期タスクとして実行します。"""
+        if self.state.is_processing:
+            return
+
+        await self._sync_to_state()
+        user_input = (self.input_field.value or "").strip()
+        system_prompt = (self.sys_prompt_field.value or "").strip()
+
+        if user_input:
+            self.input_field.value = ""
+            self.page.update()
+            self.page.run_task(self.state.handle_submit, user_input, system_prompt)
+
+    async def _on_submit_text(self, _e: ft.Event[ft.TextField]) -> None:
+        """入力欄での Shift+Enter / Enter 送信イベントを処理します。"""
+        await self._start_generation()
+
+    async def _on_submit_button(self, _e: ft.Event[ft.Button]) -> None:
+        """送信ボタン押下イベントを処理します。"""
+        await self._start_generation()
+
+    async def _on_stop_generation(self, _e: ft.Event[ft.Button]) -> None:
+        """停止ボタン押下イベントを処理します。"""
+        await self.state.cancel_generation()
+
+    async def _on_open_rag_manager(self, _e: ft.Event[ft.Button]) -> None:
+        """ナレッジベース管理画面ダイアログを開きます。"""
+        from src.ui.rag_manager import show_rag_manager
+
+        await self.state.update_api_key((self.api_key_field.value or "").strip(), silent=True)
+        if not self.state.config.api_key or not self.state.client or not self.state.rag_usecase:
+            await self._show_error("エラー", "API Keyを登録してください。")
+            return
+
+        await show_rag_manager(self.page, self.state.rag_usecase, self.state.refresh_vector_stores)

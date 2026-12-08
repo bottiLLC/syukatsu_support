@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -148,17 +149,19 @@ class ReasoningOptions(BaseModel):
 
 # --- Structured Outputs Schema ---
 
-MARKDOWN_OUTPUT_SCHEMA: Final[dict[str, Any]] = {
-    "type": "object",
-    "properties": {
-        "markdown_content": {
-            "type": "string",
-            "description": "マークダウン形式で記述された本文",
-        }
-    },
-    "required": ["markdown_content"],
-    "additionalProperties": False,
-}
+MARKDOWN_OUTPUT_SCHEMA: Final[MappingProxyType[str, Any]] = MappingProxyType(
+    {
+        "type": "object",
+        "properties": {
+            "markdown_content": {
+                "type": "string",
+                "description": "マークダウン形式で記述された本文",
+            }
+        },
+        "required": ["markdown_content"],
+        "additionalProperties": False,
+    }
+)
 
 
 class ResponseFormatJsonSchema(BaseModel):

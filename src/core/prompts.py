@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 import structlog
@@ -22,10 +23,12 @@ MODE_ENTRY_SHEET: Final[str] = "志望動機検討"
 MODE_NO_PROMPT: Final[str] = "システムプロンプトなし"
 
 # 旧分析モード名との後方互換マッピング
-LEGACY_MODE_MAPPING: Final[dict[str, str]] = {
-    "有価証券報告書 -財務分析-": MODE_FINANCIAL,
-    "有価証券報告書 -人的資本分析-": MODE_HUMAN_CAPITAL,
-}
+LEGACY_MODE_MAPPING: Final[MappingProxyType[str, str]] = MappingProxyType(
+    {
+        "有価証券報告書 -財務分析-": MODE_FINANCIAL,
+        "有価証券報告書 -人的資本分析-": MODE_HUMAN_CAPITAL,
+    }
+)
 
 
 class PromptManager:

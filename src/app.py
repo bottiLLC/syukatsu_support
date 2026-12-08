@@ -19,6 +19,8 @@ Syukatsu Support アプリのエントリーポイント。
 依存関係の確認、初期状態の構築、およびFletメインループの起動を行います。
 """
 
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 
@@ -33,11 +35,7 @@ import contextlib
 import flet as ft
 import structlog
 
-# Initialize logger
 from src.core.logger import setup_logging
-
-with contextlib.suppress(Exception):
-    setup_logging()
 
 log = structlog.get_logger()
 
@@ -45,9 +43,13 @@ log = structlog.get_logger()
 def main(page: ft.Page) -> None:
     """
     Flet アプリケーションの起動ルーチン。
-    1. ステート（AppState）の初期化
-    2. UI（SyukatsuSupportApp）の生成
+    1. ロギング初期化
+    2. ステート（AppState）の初期化
+    3. UI（SyukatsuSupportApp）の生成
     """
+    with contextlib.suppress(Exception):
+        setup_logging()
+
     log.info("Application starting (Flet State-Driven Architecture)...")
 
     try:
