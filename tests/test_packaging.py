@@ -223,6 +223,24 @@ def test_validate_msix_archive_valid_and_rejects_invalid(tmp_path: Path) -> None
         package_msix.validate_msix_archive(leaked_msix, require_pri=True)
 
 
+def test_sanitize_staging_dir_and_opc_filename_validation(tmp_path: Path) -> None:
+    """sanitize_staging_dir が OPC 非互換テンプレートを除外し、validate_staging_layout が角括弧ファイルを拒否することを検証します。"""
+    stage_dir = tmp_path / "stage"
+    _create_valid_staging_dir(stage_dir)
+
+    invalid_dir = stage_dir / "_internal" / "docx" / "templates" / "default-docx-template"
+    invalid_dir.mkdir(parents=True, exist_ok=True)
+    (invalid_dir / "[Content_Types].xml").write_text("<Types/>", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid OPC/MSIX filenames"):
+        package_msix.validate_staging_layout(stage_dir)
+
+    removed = package_msix.sanitize_staging_dir(stage_dir)
+    assert removed == [invalid_dir]
+    assert not invalid_dir.exists()
+    package_msix.validate_staging_layout(stage_dir)
+
+
 def test_app_smoke_test(tmp_path: Path) -> None:
     """app.run_smoke_test が正常系で status=ok の JSON レポートを出力することを検証します。"""
     report_path = tmp_path / "smoke_report.json"

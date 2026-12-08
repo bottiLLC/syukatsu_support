@@ -31,6 +31,13 @@ hiddenimports = [
 # Flet, Flet-Desktop, python-docx の全リソース（テンプレート含む）を収集
 for pkg in ('flet', 'flet_desktop', 'docx'):
     pkg_datas, pkg_binaries, pkg_hiddenimports = collect_all(pkg)
+    if pkg == 'docx':
+        pkg_datas = [
+            item
+            for item in pkg_datas
+            if 'default-docx-template' not in str(item[0])
+            and 'default-docx-template' not in str(item[1])
+        ]
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hiddenimports

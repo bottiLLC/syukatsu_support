@@ -145,6 +145,16 @@ def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tu
     return identity_name, publisher, publisher_display_name
 
 
+def sanitize_staging_dir(stage_dir: Path) -> list[Path]:
+    """MSIX (OPC) 非互換の不要ディレクトリ（[Content_Types].xml を含む未パックテンプレート等）を除外します。"""
+    removed: list[Path] = []
+    unpacked_docx_template = stage_dir / "_internal" / "docx" / "templates" / "default-docx-template"
+    if unpacked_docx_template.exists():
+        shutil.rmtree(unpacked_docx_template)
+        removed.append(unpacked_docx_template)
+    return removed
+
+
 def validate_staging_layout(stage_dir: Path) -> None:
     """ステージングディレクトリのマニフェスト・必須ファイル・機密ファイル非混入を検証します。"""
     manifest_path = stage_dir / "AppxManifest.xml"
@@ -183,6 +193,12 @@ def validate_staging_layout(stage_dir: Path) -> None:
     forbidden_found = [p.name for p in stage_dir.rglob("*") if p.is_file() and p.name in FORBIDDEN_PACKAGE_FILES]
     if forbidden_found:
         raise ValueError(f"Forbidden secret/config files found in staging: {forbidden_found}")
+
+    invalid_opc_names = [
+        str(p.relative_to(stage_dir)) for p in stage_dir.rglob("*") if p.is_file() and ("[" in p.name or "]" in p.name)
+    ]
+    if invalid_opc_names:
+        raise ValueError(f"Invalid OPC/MSIX filenames found in staging: {invalid_opc_names}")
 
 
 def validate_msix_archive(msix_path: Path, *, require_pri: bool = True) -> None:
@@ -280,6 +296,10 @@ def main(argv: list[str] | None = None) -> None:
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     shutil.copytree(bundle_dir, stage_dir)
+
+    removed = sanitize_staging_dir(stage_dir)
+    if removed:
+        print(f"[INFO] Pruned MSIX-incompatible staging paths: {[str(p.relative_to(stage_dir)) for p in removed]}")
 
     msix_version = read_msix_version(project_dir)
     identity_name, publisher, publisher_display_name = prepare_manifest(
