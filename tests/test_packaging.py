@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import struct
 import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
@@ -239,6 +240,73 @@ def test_sanitize_staging_dir_and_opc_filename_validation(tmp_path: Path) -> Non
     assert removed == [invalid_dir]
     assert not invalid_dir.exists()
     package_msix.validate_staging_layout(stage_dir)
+
+
+def _build_minimal_pe64_dll(export_name: bytes, entry_bytes: bytes, signature_blob: bytes) -> bytes:
+    """テスト用の最小 PE64 DLL バイナリ（Export + Security Directory 付き）を生成します。"""
+    pe_off = 0x80
+    opt_off = pe_off + 24
+    opt_size = 0xF0
+    sec_hdr_off = opt_off + opt_size
+    sec_raw_off = 0x200
+    text_va = 0x1000
+    sec_size = 0x200
+    sig_off = sec_raw_off + sec_size
+
+    buf = bytearray(sig_off + len(signature_blob))
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, pe_off)
+    buf[pe_off : pe_off + 4] = b"PE\x00\x00"
+    struct.pack_into("<HH", buf, pe_off + 4, 0x8664, 1)
+    struct.pack_into("<HH", buf, pe_off + 20, opt_size, 0x2022)
+    struct.pack_into("<H", buf, opt_off, 0x20B)
+
+    dd_off = opt_off + 112
+    exp_rva = text_va
+    struct.pack_into("<II", buf, dd_off, exp_rva, 40)
+    struct.pack_into("<II", buf, dd_off + 4 * 8, sig_off, len(signature_blob))
+
+    buf[sec_hdr_off : sec_hdr_off + 8] = b".text\x00\x00\x00"
+    struct.pack_into("<IIII", buf, sec_hdr_off + 8, sec_size, text_va, sec_size, sec_raw_off)
+
+    # Export directory at text_va (file offset sec_raw_off)
+    funcs_rva = text_va + 0x40
+    names_rva = text_va + 0x44
+    ords_rva = text_va + 0x48
+    name_str_rva = text_va + 0x50
+    func_rva = text_va + 0xA0
+    struct.pack_into("<IIII", buf, sec_raw_off + 24, 1, funcs_rva, names_rva, ords_rva)
+    struct.pack_into("<I", buf, sec_raw_off + 0x40, func_rva)
+    struct.pack_into("<I", buf, sec_raw_off + 0x44, name_str_rva)
+    struct.pack_into("<H", buf, sec_raw_off + 0x48, 0)
+    buf[sec_raw_off + 0x50 : sec_raw_off + 0x50 + len(export_name) + 1] = export_name + b"\x00"
+    buf[sec_raw_off + 0xA0 : sec_raw_off + 0xA0 + len(entry_bytes)] = entry_bytes
+    buf[sig_off:] = signature_blob
+    return bytes(buf)
+
+
+def test_neutralize_permission_handler_plugin_patches_export_and_strips_signature(tmp_path: Path) -> None:
+    """neutralize_permission_handler_plugin がエントリを 0xC3 にパッチし署名除去とチェックサム再計算を行うことを検証します。"""
+    dll_path = tmp_path / "permission_handler_windows_plugin.dll"
+    raw = _build_minimal_pe64_dll(
+        b"PermissionHandlerWindowsPluginRegisterWithRegistrar",
+        b"\x40\x53\x48\x83",
+        b"\xaa\xbb\xcc\xdd",
+    )
+    dll_path.write_bytes(raw)
+
+    assert build.neutralize_permission_handler_plugin(dll_path) is True
+    patched = dll_path.read_bytes()
+    assert len(patched) == len(raw) - 4
+    assert patched[0x2A0] == 0xC3
+
+    dd_off = 0x80 + 24 + 112
+    assert struct.unpack_from("<II", patched, dd_off + 4 * 8) == (0, 0)
+    checksum_off = 0x80 + 24 + 64
+    expected_checksum = build._compute_pe_checksum(patched, checksum_off)
+    assert struct.unpack_from("<I", patched, checksum_off)[0] == expected_checksum
+
+    assert build.neutralize_permission_handler_plugin(dll_path) is False
 
 
 def test_app_smoke_test(tmp_path: Path) -> None:

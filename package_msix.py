@@ -16,6 +16,8 @@ import zipfile
 from pathlib import Path
 from typing import Final
 
+import build
+
 _APPX_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10"
 _UAP_NS = "http://schemas.microsoft.com/appx/manifest/uap/windows10"
 _RESCAP_NS = "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
@@ -146,12 +148,14 @@ def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tu
 
 
 def sanitize_staging_dir(stage_dir: Path) -> list[Path]:
-    """MSIX (OPC) 非互換の不要ディレクトリ（[Content_Types].xml を含む未パックテンプレート等）を除外します。"""
+    """MSIX (OPC) 非互換の不要ディレクトリ（[Content_Types].xml を含む未パックテンプレート等）を除外し、位置情報プラグインを無効化します。"""
     removed: list[Path] = []
     unpacked_docx_template = stage_dir / "_internal" / "docx" / "templates" / "default-docx-template"
     if unpacked_docx_template.exists():
         shutil.rmtree(unpacked_docx_template)
         removed.append(unpacked_docx_template)
+    perm_dll = stage_dir / "_internal" / "flet_client" / "permission_handler_windows_plugin.dll"
+    build.neutralize_permission_handler_plugin(perm_dll)
     return removed
 
 

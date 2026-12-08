@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,86 @@ VSVersionInfo(
 )
 """
     output_path.write_text(content, encoding="utf-8")
+
+
+def _compute_pe_checksum(data: bytes, checksum_offset: int) -> int:
+    """Windows PE チェックサム (16-bit one's complement fold + file length) を計算します。"""
+    padded = data + (b"\x00" if len(data) % 2 else b"")
+    total = 0
+    for offset in range(0, len(padded), 2):
+        if offset in (checksum_offset, checksum_offset + 2):
+            continue
+        total += int.from_bytes(padded[offset : offset + 2], "little")
+        total = (total & 0xFFFF) + (total >> 16)
+    total = (total & 0xFFFF) + (total >> 16)
+    return (total + len(data)) & 0xFFFFFFFF
+
+
+def neutralize_permission_handler_plugin(dll_path: Path) -> bool:
+    """permission_handler_windows_plugin.dll の起動時 Geolocator 初期化を無効化し、署名をクリーンに除去します。"""
+    if not dll_path.is_file():
+        return False
+
+    data = dll_path.read_bytes()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    num_sec = struct.unpack_from("<H", data, pe + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+    opt_off = pe + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic != 0x20B:
+        raise ValueError(f"Unsupported PE magic 0x{magic:x} in {dll_path}")
+
+    checksum_off = opt_off + 64
+    dd_off = opt_off + 112
+    exp_rva, _ = struct.unpack_from("<II", data, dd_off)
+    sec_dir_off, sec_dir_sz = struct.unpack_from("<II", data, dd_off + 4 * 8)
+
+    sec_off = opt_off + opt_size
+    sections: list[tuple[int, int, int]] = []
+    for i in range(num_sec):
+        entry = sec_off + i * 40
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, entry + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr))
+
+    def rva_to_offset(rva: int) -> int:
+        for va, vs, rp in sections:
+            if va <= rva < va + vs:
+                return rp + (rva - va)
+        raise ValueError(f"RVA 0x{rva:x} outside PE sections in {dll_path}")
+
+    exp_off = rva_to_offset(exp_rva)
+    num_names = struct.unpack_from("<I", data, exp_off + 24)[0]
+    funcs_off = rva_to_offset(struct.unpack_from("<I", data, exp_off + 28)[0])
+    names_off = rva_to_offset(struct.unpack_from("<I", data, exp_off + 32)[0])
+    ords_off = rva_to_offset(struct.unpack_from("<I", data, exp_off + 36)[0])
+
+    target_symbol = b"PermissionHandlerWindowsPluginRegisterWithRegistrar"
+    func_off: int | None = None
+    for i in range(num_names):
+        name_rva = struct.unpack_from("<I", data, names_off + i * 4)[0]
+        name_start = rva_to_offset(name_rva)
+        name_end = data.index(b"\x00", name_start)
+        if data[name_start:name_end] == target_symbol:
+            ord_idx = struct.unpack_from("<H", data, ords_off + i * 2)[0]
+            func_rva = struct.unpack_from("<I", data, funcs_off + ord_idx * 4)[0]
+            func_off = rva_to_offset(func_rva)
+            break
+
+    if func_off is None:
+        raise ValueError(f"Export {target_symbol.decode()} not found in {dll_path}")
+
+    if data[func_off] == 0xC3 and sec_dir_off == 0 and sec_dir_sz == 0:
+        return False
+
+    buf = bytearray(data)
+    buf[func_off] = 0xC3
+    struct.pack_into("<II", buf, dd_off + 4 * 8, 0, 0)
+    if sec_dir_off > 0 and sec_dir_sz > 0 and sec_dir_off + sec_dir_sz == len(buf):
+        del buf[sec_dir_off:]
+    new_checksum = _compute_pe_checksum(bytes(buf), checksum_off)
+    struct.pack_into("<I", buf, checksum_off, new_checksum)
+    dll_path.write_bytes(bytes(buf))
+    return True
 
 
 def main() -> None:
@@ -163,6 +244,10 @@ def main() -> None:
                 print(f"[ERROR] Duplicate Flet DLL detected in _internal/: {dup}")
             sys.exit(1)
         print("[INFO] Confirmed no duplicate Flet DLLs in _internal/ root.")
+
+        perm_dll = dist_bundle_dir / "_internal" / "flet_client" / "permission_handler_windows_plugin.dll"
+        if neutralize_permission_handler_plugin(perm_dll):
+            print("[INFO] Neutralized permission_handler_windows_plugin.dll (disabled startup Geolocator).")
 
         print("[INFO] Running frozen executable smoke test...")
         with tempfile.TemporaryDirectory() as tmp_dir:
