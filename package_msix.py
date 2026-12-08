@@ -12,6 +12,7 @@ import sys
 import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Final
 
@@ -31,9 +32,18 @@ REQUIRED_STORE_ASSETS: Final[tuple[str, ...]] = (
     "Square150x150Logo.scale-200.png",
     "Wide310x150Logo.scale-200.png",
     "SplashScreen.scale-200.png",
+    "Square44x44Logo.targetsize-16_altform-unplated.png",
     "Square44x44Logo.targetsize-24_altform-unplated.png",
+    "Square44x44Logo.targetsize-32_altform-unplated.png",
     "Square44x44Logo.targetsize-48_altform-unplated.png",
+    "Square44x44Logo.targetsize-256_altform-unplated.png",
+    "Square44x44Logo.targetsize-16_altform-lightunplated.png",
+    "Square44x44Logo.targetsize-24_altform-lightunplated.png",
+    "Square44x44Logo.targetsize-32_altform-lightunplated.png",
+    "Square44x44Logo.targetsize-48_altform-lightunplated.png",
+    "Square44x44Logo.targetsize-256_altform-lightunplated.png",
 )
+FORBIDDEN_PACKAGE_FILES: Final[frozenset[str]] = frozenset({".secret.key", "config.json", ".env"})
 
 
 def find_sdk_tool(tool_name: str) -> Path | None:
@@ -135,6 +145,76 @@ def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tu
     return identity_name, publisher, publisher_display_name
 
 
+def validate_staging_layout(stage_dir: Path) -> None:
+    """ステージングディレクトリのマニフェスト・必須ファイル・機密ファイル非混入を検証します。"""
+    manifest_path = stage_dir / "AppxManifest.xml"
+    if not manifest_path.is_file():
+        raise ValueError(f"Missing AppxManifest.xml in staging directory: {manifest_path}")
+
+    root = ET.parse(manifest_path).getroot()
+    identity = root.find(f"{{{_APPX_NS}}}Identity")
+    if identity is None:
+        raise ValueError("Missing <Identity> element in AppxManifest.xml")
+
+    for attr in ("Name", "Publisher", "Version", "ProcessorArchitecture"):
+        if not identity.get(attr, "").strip():
+            raise ValueError(f"Missing or empty Identity/@{attr} in AppxManifest.xml")
+
+    apps = root.find(f"{{{_APPX_NS}}}Applications")
+    if apps is None:
+        raise ValueError("Missing <Applications> element in AppxManifest.xml")
+    app_elems = apps.findall(f"{{{_APPX_NS}}}Application")
+    if not app_elems:
+        raise ValueError("No <Application> elements found in AppxManifest.xml")
+    for app_elem in app_elems:
+        executable = app_elem.get("Executable", "").strip()
+        if not executable or not (stage_dir / executable).is_file():
+            raise ValueError(f"Application Executable not found in staging directory: {executable!r}")
+
+    prompts_path = stage_dir / "_internal" / "data" / "system_prompts.json"
+    if not prompts_path.is_file():
+        raise ValueError(f"Missing bundled system_prompts.json: {prompts_path}")
+
+    assets_dir = stage_dir / "assets"
+    missing_assets = [name for name in REQUIRED_STORE_ASSETS if not (assets_dir / name).is_file()]
+    if missing_assets:
+        raise ValueError(f"Missing required Store assets in staging: {missing_assets}")
+
+    forbidden_found = [p.name for p in stage_dir.rglob("*") if p.is_file() and p.name in FORBIDDEN_PACKAGE_FILES]
+    if forbidden_found:
+        raise ValueError(f"Forbidden secret/config files found in staging: {forbidden_found}")
+
+
+def validate_msix_archive(msix_path: Path, *, require_pri: bool = True) -> None:
+    """生成された .msix アーカイブの内部構造・必須リソース・機密ファイル非混入を検証します。"""
+    if not msix_path.is_file():
+        raise ValueError(f"MSIX archive not found: {msix_path}")
+
+    with zipfile.ZipFile(msix_path, "r") as zf:
+        entries = {name.replace("\\", "/").lstrip("./") for name in zf.namelist()}
+
+        required_entries = {
+            "AppxManifest.xml",
+            "syukatsu-support.exe",
+            "_internal/data/system_prompts.json",
+            "_internal/flet_client/flet.exe",
+            *(f"assets/{asset_name}" for asset_name in REQUIRED_STORE_ASSETS),
+        }
+        if require_pri:
+            required_entries.add("resources.pri")
+
+        missing = sorted(required_entries - entries)
+        if missing:
+            raise ValueError(f"Missing required entries in MSIX archive: {missing}")
+
+        forbidden = sorted(name for name in entries if Path(name).name in FORBIDDEN_PACKAGE_FILES)
+        if forbidden:
+            raise ValueError(f"Forbidden secret/config entries found in MSIX archive: {forbidden}")
+
+        manifest_bytes = zf.read("AppxManifest.xml")
+        ET.fromstring(manifest_bytes)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """コマンドライン引数を解析します。"""
     parser = argparse.ArgumentParser(description="SYUKATSU Support MSIX パッケージャ")
@@ -224,6 +304,9 @@ def main(argv: list[str] | None = None) -> None:
     for asset_name in REQUIRED_STORE_ASSETS:
         shutil.copy2(assets_src / asset_name, assets_stage / asset_name)
 
+    validate_staging_layout(stage_dir)
+    print("[INFO] Staging layout & security audit passed.")
+
     if args.stage_only:
         print("\n[SUCCESS] MSIX staging directory prepared (--stage-only).")
         print(f"[INFO] Layout Staging Directory: {stage_dir}")
@@ -297,6 +380,9 @@ def main(argv: list[str] | None = None) -> None:
     if not target_msix.exists():
         print(f"[ERROR] Expected MSIX package not found at: {target_msix}")
         sys.exit(1)
+
+    validate_msix_archive(target_msix, require_pri=bool(makepri_exe))
+    print("[INFO] MSIX archive structure & security audit passed.")
 
     size_mb = target_msix.stat().st_size / (1024 * 1024)
     print(f"[SUCCESS] MSIX Package created: {target_msix}")

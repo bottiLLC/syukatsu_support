@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import tomllib
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import pytest
 
+import app as root_app
 import build
 import package_msix
 from src import APP_VERSION
@@ -113,3 +115,107 @@ def test_api_key_storage_label_frozen_vs_dev(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr("sys.frozen", True, raising=False)
     assert get_api_key_storage_label() == "本PC内のアプリ専用領域"
+
+
+def test_appx_manifest_has_partner_center_identity() -> None:
+    """AppxManifest.xml に正式な Partner Center Identity 値が設定されていることを検証します。"""
+    ns = {"appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+    root = ET.parse(PROJECT_ROOT / "AppxManifest.xml").getroot()
+    identity = root.find("appx:Identity", ns)
+    assert identity is not None
+    name = identity.get("Name", "")
+    publisher = identity.get("Publisher", "")
+    assert name == "87216FAF.SYUKATSUSupport"
+    assert publisher == "CN=4DC4D844-FA8F-4A72-AD0A-F6FBF35D3407"
+    assert package_msix.is_placeholder_identity(name, publisher) is False
+
+    pub_disp = root.find("appx:Properties/appx:PublisherDisplayName", ns)
+    assert pub_disp is not None
+    assert pub_disp.text == "合同会社ぼっち"
+
+
+def test_system_prompts_root_and_data_in_sync() -> None:
+    """ルート直下の system_prompts.json が有効であり、data/ 版が存在する場合は一致していることを検証します。"""
+    root_prompts_path = PROJECT_ROOT / "system_prompts.json"
+    assert root_prompts_path.is_file()
+    data_prompts_path = PROJECT_ROOT / "data" / "system_prompts.json"
+    if data_prompts_path.is_file():
+        assert root_prompts_path.read_bytes() == data_prompts_path.read_bytes()
+
+
+def _create_valid_staging_dir(stage_dir: Path) -> None:
+    """テスト用の最小有効ステージングディレクトリを構築します。"""
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    (stage_dir / "syukatsu-support.exe").write_bytes(b"MZ")
+    prompts_dir = stage_dir / "_internal" / "data"
+    prompts_dir.mkdir(parents=True, exist_ok=True)
+    (prompts_dir / "system_prompts.json").write_text("{}", encoding="utf-8")
+    flet_dir = stage_dir / "_internal" / "flet_client"
+    flet_dir.mkdir(parents=True, exist_ok=True)
+    (flet_dir / "flet.exe").write_bytes(b"MZ")
+
+    assets_dir = stage_dir / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    for asset_name in package_msix.REQUIRED_STORE_ASSETS:
+        (assets_dir / asset_name).write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    package_msix.prepare_manifest(
+        PROJECT_ROOT / "AppxManifest.xml",
+        stage_dir / "AppxManifest.xml",
+        "2.3.0.0",
+    )
+
+
+def test_validate_staging_layout_valid_and_rejects_secrets(tmp_path: Path) -> None:
+    """validate_staging_layout が正常構成を許可し、機密ファイル混入を拒否することを検証します。"""
+    stage_dir = tmp_path / "stage"
+    _create_valid_staging_dir(stage_dir)
+    package_msix.validate_staging_layout(stage_dir)
+
+    secret_file = stage_dir / "_internal" / ".secret.key"
+    secret_file.write_text("dummy", encoding="utf-8")
+    with pytest.raises(ValueError, match="Forbidden secret/config files"):
+        package_msix.validate_staging_layout(stage_dir)
+
+
+def test_validate_msix_archive_valid_and_rejects_invalid(tmp_path: Path) -> None:
+    """validate_msix_archive が必須ファイル検証および機密ファイル混入検知を行うことを検証します。"""
+    stage_dir = tmp_path / "stage"
+    _create_valid_staging_dir(stage_dir)
+    (stage_dir / "resources.pri").write_bytes(b"PRI")
+
+    msix_path = tmp_path / "test.msix"
+    with zipfile.ZipFile(msix_path, "w") as zf:
+        for file_path in stage_dir.rglob("*"):
+            if file_path.is_file():
+                zf.write(file_path, file_path.relative_to(stage_dir).as_posix())
+
+    package_msix.validate_msix_archive(msix_path, require_pri=True)
+
+    missing_pri_msix = tmp_path / "no_pri.msix"
+    with zipfile.ZipFile(missing_pri_msix, "w") as zf:
+        for file_path in stage_dir.rglob("*"):
+            if file_path.is_file() and file_path.name != "resources.pri":
+                zf.write(file_path, file_path.relative_to(stage_dir).as_posix())
+
+    with pytest.raises(ValueError, match=r"resources\.pri"):
+        package_msix.validate_msix_archive(missing_pri_msix, require_pri=True)
+
+    leaked_msix = tmp_path / "leaked.msix"
+    with zipfile.ZipFile(leaked_msix, "w") as zf:
+        for file_path in stage_dir.rglob("*"):
+            if file_path.is_file():
+                zf.write(file_path, file_path.relative_to(stage_dir).as_posix())
+        zf.writestr("_internal/config.json", "{}")
+
+    with pytest.raises(ValueError, match="Forbidden secret/config entries"):
+        package_msix.validate_msix_archive(leaked_msix, require_pri=True)
+
+
+def test_app_smoke_test(tmp_path: Path) -> None:
+    """app.run_smoke_test が正常系で status=ok の JSON レポートを出力することを検証します。"""
+    report_path = tmp_path / "smoke_report.json"
+    result = root_app.run_smoke_test(report_path)
+    assert result["status"] == "ok"
+    assert result["modes_count"] >= 4
+    assert report_path.is_file()

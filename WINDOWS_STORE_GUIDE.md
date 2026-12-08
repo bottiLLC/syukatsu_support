@@ -10,11 +10,12 @@
    - [Microsoft Partner Center](https://partner.microsoft.com/dashboard) にアクセスし、開発者登録（個人または組織）を完了します。
 2. **アプリ名の予約**:
    - ダッシュボードの「アプリとゲーム」から「新しいアプリを作成」をクリックし、アプリ名（例: `就職活動サポート AI` または `Syukatsu Support AI`）を予約します。
-3. **パッケージ ID 情報の取得**:
-   - 予約後、「製品の管理」→「パッケージ ID」ページに表示される以下の 3 つの情報を確認します:
-     - **パッケージ名 (`Package/Identity/Name`)**
-     - **パブリッシャー (`Package/Identity/Publisher`)**（例: `CN=XXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`）
-     - **パブリッシャー表示名 (`PublisherDisplayName`)**
+3. **パッケージ ID 情報の取得（設定済み）**:
+   - Partner Center「製品の管理」→「製品の ID」より取得した以下の値が [AppxManifest.xml](file:///e:/Python/syukatsu_Support/AppxManifest.xml) に反映済みです:
+     - **パッケージ名 (`Package/Identity/Name`)**: `87216FAF.SYUKATSUSupport`
+     - **パブリッシャー (`Package/Identity/Publisher`)**: `CN=4DC4D844-FA8F-4A72-AD0A-F6FBF35D3407`
+     - **パブリッシャー表示名 (`Package/Properties/PublisherDisplayName`)**: `合同会社ぼっち`
+     - **アプリ表示名 (`Package/Properties/DisplayName`)**: `就職活動サポート AI`（Partner Center で予約したアプリ名と完全一致させること。異なる名前を予約した場合は `MSIX_DISPLAY_NAME` で上書きしてください）
 
 ---
 
@@ -91,3 +92,54 @@ uv run python package_msix.py --rebuild --strict-identity
 ## 5. 提出前チェック (Windows App Certification Kit)
 
 Windows SDK を導入済みの環境では、提出前に **Windows App Certification Kit (WACK)** を起動し、生成された `.msix` に対してストア互換性テストを実行して全項目 `PASSED` となることを確認してください。
+
+### ローカル自己署名・サイドローディング手順
+
+```powershell
+# 1. テスト署名（Windows SDK 導入済み環境）
+powershell -ExecutionPolicy Bypass -File scripts\sign_msix_test.ps1
+
+# 2. 管理者 PowerShell で証明書を信頼しサイドロード
+Import-Certificate -FilePath "dist\syukatsu-support-test.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Add-AppxPackage -Path "dist\syukatsu-support.msix"
+```
+
+---
+
+## 6. Partner Center コピペ用申請テンプレート
+
+### ストア掲載情報（日本語）
+- **アプリ名（予約名と一致）**: `就職活動サポート AI`
+- **短い説明（1〜2行）**:
+  `有価証券報告書等の企業資料を AI で分析し、財務分析・人的資本分析・志望動機作成を支援する就活生向けデスクトップアプリです。`
+- **説明（Description）**:
+  ```text
+  「就職活動サポート AI (SYUKATSU Support)」は、有価証券報告書などの企業開示 PDF やドキュメントを OpenAI Responses API で分析し、企業研究やエントリーシート・志望動機作成を支援するデスクトップアプリケーションです。
+
+  【主な機能】
+  ・かんたんモード（ワンクリック3大分析）: 「財務分析」「人的資本分析」「志望動機検討」をワンクリックで実行
+  ・詳細モード: AI モデルや推論強度（reasoning_effort）、システムプロンプト、直接 PDF 分析 / RAG（Vector Store）を自在に切り替え
+  ・レポート出力: 分析結果を Word（.docx）またはテキスト（.txt）形式でローカル保存
+  ・安心のローカル暗号化保存: ユーザー自身の OpenAI API キー（BYOK）を暗号化して端末内専用領域のみに保存（開発元サーバーへのデータ収集は一切行いません）
+
+  ※本アプリの利用には、ユーザーご自身の OpenAI API キーが必要です。
+  ```
+- **主な機能（Product features / 箇条書き）**:
+  - `有価証券報告書 PDF のワンクリック財務・人的資本分析`
+  - `企業研究に基づく志望動機・エントリーシート構成支援`
+  - `OpenAI Vector Store (file_search) を活用した複数資料の横断 RAG 分析`
+  - `Word (.docx) およびテキスト (.txt) 形式でのレポートエクスポート`
+  - `API キーの端末内暗号化保存とリアルタイム概算コスト表示`
+- **検索キーワード**: `就活`, `就職活動`, `有価証券報告書`, `企業分析`, `志望動機`, `AI`, `OpenAI`
+- **ストア用アイコン**: [StoreListingLogo_300x300.png](file:///e:/Python/syukatsu_Support/assets/store_listing/StoreListingLogo_300x300.png) をアップロード
+- **スクリーンショット（1920x1080 推奨、最低 1 枚以上）**:
+  1. かんたんモードのトップ画面（定型 3 大分析ボタン表示）
+  2. 有価証券報告書分析レポートの表示画面
+  3. 詳細モード・ナレッジベース（RAG）管理画面
+
+### GitHub Secrets チェックリスト（任意：マニフェスト上書き用）
+`AppxManifest.xml` には本番 ID が反映済みですが、予約したアプリ表示名が `就職活動サポート AI` と異なる場合のみ、GitHub Secrets に `MSIX_DISPLAY_NAME` を登録してください。
+
+### 年齢区分・プライバシーチェックリスト
+- **個人情報の収集**: 「いいえ（開発元サーバーへ送信しない）」／ OpenAI API との直接通信がある旨をプライバシーポリシー（[PRIVACY_POLICY.md](file:///e:/Python/syukatsu_Support/PRIVACY_POLICY.md)）の公開 URL とともに申告
+- **対象年齢**: すべての年齢（3+ / 全年齢対象）

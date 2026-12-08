@@ -6,8 +6,8 @@
   IgnorableNamespaces="uap rescap">
 
   <Identity
-    Name="BottiLLC.SyukatsuSupport"
-    Publisher="CN=BottiLLC"
+    Name="87216FAF.SYUKATSUSupport"
+    Publisher="CN=4DC4D844-FA8F-4A72-AD0A-F6FBF35D3407"
     Version="2.3.0.0"
     ProcessorArchitecture="x64" />
 

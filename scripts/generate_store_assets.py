@@ -410,8 +410,16 @@ def generate_all_assets(target_dir: Path | None = None, source_logo: Path | None
         ("Square150x150Logo.scale-200.png", 300, 300, 0.16, False),
         ("Wide310x150Logo.scale-200.png", 620, 300, 0.18, False),
         ("SplashScreen.scale-200.png", 1240, 600, 0.20, False),
+        ("Square44x44Logo.targetsize-16_altform-unplated.png", 16, 16, 0.14, True),
         ("Square44x44Logo.targetsize-24_altform-unplated.png", 24, 24, 0.14, True),
+        ("Square44x44Logo.targetsize-32_altform-unplated.png", 32, 32, 0.14, True),
         ("Square44x44Logo.targetsize-48_altform-unplated.png", 48, 48, 0.14, True),
+        ("Square44x44Logo.targetsize-256_altform-unplated.png", 256, 256, 0.14, True),
+        ("Square44x44Logo.targetsize-16_altform-lightunplated.png", 16, 16, 0.14, True),
+        ("Square44x44Logo.targetsize-24_altform-lightunplated.png", 24, 24, 0.14, True),
+        ("Square44x44Logo.targetsize-32_altform-lightunplated.png", 32, 32, 0.14, True),
+        ("Square44x44Logo.targetsize-48_altform-lightunplated.png", 48, 48, 0.14, True),
+        ("Square44x44Logo.targetsize-256_altform-lightunplated.png", 256, 256, 0.14, True),
     ]
 
     for filename, w, h, padding_ratio, rounded_badge in assets_specs:
@@ -430,6 +438,24 @@ def generate_all_assets(target_dir: Path | None = None, source_logo: Path | None
             data = create_png_image(w, h)
         file_path.write_bytes(data)
         print(f"[GENERATED] {file_path.name} ({w}x{h}, {len(data)} bytes)")
+
+    listing_dir = target_dir / "store_listing"
+    listing_dir.mkdir(parents=True, exist_ok=True)
+    listing_logo_path = listing_dir / "StoreListingLogo_300x300.png"
+    if logo_data is not None:
+        listing_data = render_logo_canvas(
+            logo_data[0],
+            logo_data[1],
+            logo_data[2],
+            300,
+            300,
+            padding_ratio=0.14,
+            rounded_badge=False,
+        )
+    else:
+        listing_data = create_png_image(300, 300)
+    listing_logo_path.write_bytes(listing_data)
+    print(f"[GENERATED] store_listing/{listing_logo_path.name} (300x300, {len(listing_data)} bytes)")
 
     ico_path = target_dir / "app.ico"
     ico_data = create_ico_image(logo_data=logo_data)

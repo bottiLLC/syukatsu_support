@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -149,6 +151,40 @@ def main() -> None:
 
     for path in required_bundled:
         print(f"[INFO] Confirmed bundled resource: {path.relative_to(dist_bundle_dir)}")
+
+    if os.name == "nt":
+        duplicate_dlls = [
+            dist_bundle_dir / "_internal" / "flutter_windows.dll",
+            dist_bundle_dir / "_internal" / "libmpv-2.dll",
+        ]
+        found_duplicates = [p for p in duplicate_dlls if p.exists()]
+        if found_duplicates:
+            for dup in found_duplicates:
+                print(f"[ERROR] Duplicate Flet DLL detected in _internal/: {dup}")
+            sys.exit(1)
+        print("[INFO] Confirmed no duplicate Flet DLLs in _internal/ root.")
+
+        print("[INFO] Running frozen executable smoke test...")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            report_path = Path(tmp_dir) / "smoke_report.json"
+            smoke_res = subprocess.run(
+                [str(target_exe), "--smoke-test", "--smoke-test-report", str(report_path)],
+                cwd=dist_bundle_dir,
+                timeout=60,
+            )
+            if smoke_res.returncode != 0 or not report_path.is_file():
+                print(f"[ERROR] Frozen executable smoke test failed (exit={smoke_res.returncode}).")
+                if report_path.is_file():
+                    print(report_path.read_text(encoding="utf-8"))
+                sys.exit(1)
+            report_data = json.loads(report_path.read_text(encoding="utf-8"))
+            if report_data.get("status") != "ok":
+                print(f"[ERROR] Smoke test reported errors: {report_data}")
+                sys.exit(1)
+            print(
+                "[INFO] Frozen smoke test passed: "
+                f"modes={report_data.get('modes_count')}, app_data_dir={report_data.get('app_data_dir')}"
+            )
 
     print("\n" + "=" * 60)
     print("  Build completed successfully! Product ready in dist/syukatsu-support/")

@@ -42,6 +42,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      - name: Lint and type check
+        run: |
+          uv run ruff check .
+          uv run mypy src app.py build.py package_msix.py
+
       - name: Run unit tests
         run: uv run pytest -q
 
