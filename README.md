@@ -19,7 +19,7 @@ A Flet-based desktop AI assistant for analyzing corporate disclosure documents (
 
 ### Overview
 
-**SYUKATSU Support (v2.4.1)** is a cross-platform desktop application built with **Flet** and **Pydantic v2** that analyzes corporate PDFs and Vector Store knowledge bases via the **OpenAI Responses API** (`/responses`). It supports both a beginner-friendly **Simple Mode** (one-click preset analyses for Financial Analysis, Human Capital Analysis, and Entry Sheet / Motivation Strategy) and an **Advanced Mode** with granular control over models, reasoning effort, system prompts, direct PDF analysis (`No-RAG`), and `file_search` RAG.
+**SYUKATSU Support (v2.4.2)** is a cross-platform desktop application built with **Flet** and **Pydantic v2** that analyzes corporate PDFs and Vector Store knowledge bases via the **OpenAI Responses API** (`/responses`). It supports both a beginner-friendly **Simple Mode** (one-click preset analyses for Financial Analysis, Human Capital Analysis, and Entry Sheet / Motivation Strategy) and an **Advanced Mode** with granular control over models, reasoning effort, system prompts, direct PDF analysis (`No-RAG`), and `file_search` RAG.
 
 #### Key Features
 - **Simple Mode & 3 Preset Analyses**: One-click execution for Financial Analysis (`財務分析`), Human Capital Analysis (`人的資本分析`), and Motivation/ES Strategy (`志望動機検討`), resetting context per run for independent reports.
@@ -124,7 +124,7 @@ uv run python package_msix.py # Build Windows Store MSIX package
 
 ### 概要
 
-**SYUKATSU Support (v2.4.1)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。初心者向けの**かんたんモード**（ワンクリック定型3大分析）と、モデル・推論強度・システムプロンプト・分析方式（直接PDF分析 / RAG）を細かく制御できる**詳細モード**を備えています。
+**SYUKATSU Support (v2.4.2)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。初心者向けの**かんたんモード**（ワンクリック定型3大分析）と、モデル・推論強度・システムプロンプト・分析方式（直接PDF分析 / RAG）を細かく制御できる**詳細モード**を備えています。
 
 #### 主な機能
 - **かんたんモードと定型3大分析**: `財務分析`・`人的資本分析`・`志望動機検討` のワンクリック実行に対応。分析ごとにコンテキストを初期化し、独立したレポートを生成します。

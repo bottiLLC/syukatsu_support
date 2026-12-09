@@ -17,4 +17,4 @@ from __future__ import annotations
 
 from typing import Final
 
-APP_VERSION: Final[str] = "2.4.1"
+APP_VERSION: Final[str] = "2.4.2"
