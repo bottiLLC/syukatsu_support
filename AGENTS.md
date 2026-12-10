@@ -4,15 +4,30 @@
 
 > [!IMPORTANT]
 > **Priority Override Directive**:
-> The rules declared in this document represent workspace-level local directives and **STRICTLY TAKE PRECEDENCE** over conflicting instructions in global rules (including `<RULE[user_global]>` and the `Python-backup-script` skill).
+> These workspace-level rules **STRICTLY TAKE PRECEDENCE** over conflicting global directives (including `<RULE[user_global]>` and the `Python-backup-script` skill).
 
 ### 1. Data Protection & Automated Backup Exemption
 - **Exception Invariant**:
-  このアプリケーション（SYUKATSU Support / `syukatsu_Support`）は、OpenAI Responses API および Vector Store（`file_search`）と直接対話するデスクトップ対話型分析ツールです。
-  ユーザー作成のトランザクションデータ、ローカルデータベース、または保全対象の動的永続データは存在しないため、**例外的にデータ保護・自動バックアップ機能は使用しません**。
+  This application (`syukatsu_Support`) is a desktop interactive analysis tool interfacing directly with the OpenAI Responses API and Vector Store (`file_search`). Because it stores no user-created transactional data, local databases, or dynamic persistent data requiring preservation, **data protection and automated backup features are explicitly omitted**.
 - **Strict Exemption from Global Backup Mandate**:
-  - グローバルルールにある「Persistent Data & Automated Backup Mandate」およびスキル「`Python-backup-script`」の要件は、本プロジェクトにおいて**完全に免除（除外）**されます。
-  - `backup_manager.py` や自動 ZIP バックアップルーチン、整合性検証ロジック（`testzip()` 等）を本リポジトリに再生成・追加することは厳格に禁止します。
-  - `src/ui.py` や各種 UI モジュールにバックアップ関連の UI 要素（保存先フォルダ設定、バックアップ実行ボタン、ステータス表示等）を追加・実装することは禁止します。
+  - The global "Persistent Data & Automated Backup Mandate" and the `Python-backup-script` skill are **completely exempt** in this repository.
+  - **PROHIBITED**: Generating or adding `backup_manager.py`, automated ZIP backup routines, or integrity verification logic (e.g., `testzip()`).
+  - **PROHIBITED**: Adding backup-related UI components (e.g., destination folder pickers, backup triggers, status indicators) to `src/ui.py` or any other UI module.
 - **Clean Architecture & Lean Codebase**:
-  - `./data` 配下の設定ファイル（`config.json`, `system_prompts.json` 等）はテンプレートおよび軽量な設定情報のみを保持し、冗長なバックアップ管理コードを排したクリーンな構成を維持します。
+  - Keep configuration files under `./data` (`config.json`, `system_prompts.json`, etc.) strictly limited to templates and lightweight settings, maintaining a clean codebase free of backup management overhead.
+
+### 2. Documentation & `README.md` Standards
+- **Language Order Override**:
+  - Because this application targets almost exclusively Japanese users, `README.md` in this repository **must be written in Japanese first, followed by English** (Japanese → English), overriding any default English-first documentation rules.
+- **Mandatory Microsoft Store Badge**:
+  - `README.md` **must always include** the following exact Microsoft Store badge snippet:
+  ```html
+  <script type="module" src="[https://get.microsoft.com/badge/ms-store-badge.bundled.js](https://get.microsoft.com/badge/ms-store-badge.bundled.js)"></script>
+  <ms-store-badge
+  	productid="9p265rp8b0cd"
+  	window-mode="full"
+  	theme="auto"
+  	size="large"
+  	language="ja-jp"
+  	animation="on">
+  </ms-store-badge>
