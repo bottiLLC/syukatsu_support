@@ -9,15 +9,9 @@ OpenAI Responses API を活用し、有価証券報告書等の企業開示資�
 ![Pydantic](https://img.shields.io/badge/Pydantic-v2-e92063.svg)
 ![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)
 
-<script type="module" src="https://get.microsoft.com/badge/ms-store-badge.bundled.js"></script>
-<ms-store-badge
-	productid="9p265rp8b0cd"
-	window-mode="full"
-	theme="auto"
-	size="large"
-	language="ja-jp"
-	animation="on">
-</ms-store-badge>
+<a href="https://apps.microsoft.com/detail/9p265rp8b0cd?referrer=appbadge&mode=full" target="_blank"  rel="noopener noreferrer">
+	<img src="https://get.microsoft.com/images/ja%20dark.svg" width="200"/>
+</a>
 
 [日本語](#japanese) | [English](#english)
 
