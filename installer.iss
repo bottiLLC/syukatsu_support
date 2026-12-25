@@ -1,9 +1,9 @@
 ; Inno Setup 6 Script for SYUKATSU Support
 ; Build locally (after `uv run python build.py`):
-;   ISCC.exe /DMyAppVersion=2.4.2 installer.iss
+;   ISCC.exe /DMyAppVersion=2.50 installer.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.4.2"
+  #define MyAppVersion "2.50"
 #endif
 
 #define MyAppName "SYUKATSU Support"

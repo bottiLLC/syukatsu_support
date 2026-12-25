@@ -1,0 +1,109 @@
+# AI Handoff Specification — SYUKATSU Support (v2.50)
+
+## 1. Purpose & Runtime
+- **Scope**: Windows/cross-platform desktop AI assistant analyzing corporate disclosure PDFs (e.g., 有価証券報告書) and OpenAI Vector Stores via the OpenAI Responses API (`/responses`), exporting Markdown reports to `.docx`/`.txt`.
+- **Version**: `2.50` (`pyproject.toml`, `src/__init__.py` `APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.50.0.0` in `AppxManifest.xml`).
+- **Stack**: Python `>=3.14`, `flet==1.1.4`, `flet-desktop==1.1.4`, `openai==2.15.0`, `pydantic>=2.0.0`, `cryptography`, `tenacity`, `structlog>=25.5.0`, `python-docx>=1.2.0`.
+- **Dev/CI Tools**: `uv`, `pytest` (`--cov=src --cov-branch`), `pytest-asyncio`, `hypothesis`, `respx`, `ruff`, `mypy` (`strict = true`), `pyinstaller>=6.19.0`, `vulture>=2.16`.
+- **Entrypoints**: `app.py` (GUI launcher & `--smoke-test [--smoke-test-report <path>]`), `src/app.py` (`main(page: ft.Page)`), `build.py` (PyInstaller `--onedir` + DPI manifest + PE checksum), `package_msix.py` (MSIX staging/validation/MakeAppx), `installer.iss` (Inno Setup 6).
+- **Commands**:
+  - Run: `uv run python app.py`
+  - CI Gate (Stage 1): `uv run ruff check . && uv run ruff format --check . && uv run mypy src app.py build.py package_msix.py && uv run pytest -q`
+  - Release Installer CI: `.github/workflows/release-installer.yml` (triggers on tag `v*`, release published, `workflow_dispatch`)
+  - MSIX CI: `.github/workflows/build-msix.yml` (triggers on release published, `workflow_dispatch`)
+- **Backup Exemption**: Per `AGENTS.md`, automated backup/ZIP integrity modules and backup UI are explicitly prohibited (stateless desktop client; `./data` holds only lightweight settings, prompts, key, and logs).
+
+## 2. Architecture & Data Flow
+```mermaid
+flowchart TD
+    Entry["app.py"] --> SrcApp["src/app.py"]
+    SrcApp --> View["src/ui/app_view.py (SyukatsuSupportApp)"]
+    View --> Panels["src/ui/panels.py"]
+    View --> Dialogs["src/ui/dialogs.py"]
+    View --> RagUI["src/ui/rag_manager.py"]
+    View --> Saver["src/ui/report_saver.py"]
+    View --> State["src/state.py (AppState)"]
+    State --> Models["src/models.py"]
+    State --> Prompts["src/core/prompts.py"]
+    State --> Pricing["src/core/pricing.py"]
+    State --> Security["src/infrastructure/security.py"]
+    State --> LLMUC["src/application/usecases/llm_usecase.py"]
+    State --> RAGUC["src/application/usecases/rag_usecase.py"]
+    RagUI --> RAGUC
+    LLMUC --> Client["src/infrastructure/openai_client.py"]
+    RAGUC --> Client
+    Client --> OpenAI["OpenAI Responses API / Vector Store"]
+    Client --> Resilience["src/core/resilience.py"]
+    State --> Errors["src/core/errors.py"]
+    Saver --> Docx["src/core/docx_exporter.py"]
+    Security --> DataDir["./data or %LOCALAPPDATA%/BottiLLC/SyukatsuSupport"]
+    SrcApp --> Logger["src/core/logger.py"]
+    Logger --> LogFile["data/logs/app.log"]
+```
+
+## 3. Module Boundaries & I/O Contracts
+| File / Module | Responsibility | Inputs (Args / State) | Outputs / Return | Side Effects (DB / File / Session / Network) |
+| :--- | :--- | :--- | :--- | :--- |
+| `app.py` | Root entry point, `sys.path` setup, smoke test runner | `sys.argv` (`--smoke-test`, `--smoke-test-report`) | Exit code / JSON report | Launches Flet app or writes smoke report |
+| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.50"` | None |
+| `src/app.py` | Flet `main(page)` init & top-level error boundary | `ft.Page` | `None` | Calls `setup_logging()`, builds `SyukatsuSupportApp` |
+| `src/models.py` | Pydantic v2 config, request payload, stream event schemas | Raw dicts / model IDs / reasoning effort | Validated immutable/typed models | None |
+| `src/state.py` | Reactive orchestrator (`AppState`), `build_input_messages` | User actions, `UserConfig`, callbacks | Stream updates via `_notify` | Reads/saves config, invokes OpenAI via usecases |
+| `src/application/usecases/llm_usecase.py` | Streaming analysis, response retrieval, resume stream | Request params, `response_id` | `AsyncIterator` of stream events / `RetrievedResponse` | Network via `OpenAIClient` |
+| `src/application/usecases/rag_usecase.py` | Vector Store CRUD & file upload/indexing/delete | Store IDs, file paths, names | Store/file metadata dicts | Network & local file read via `OpenAIClient` |
+| `src/infrastructure/openai_client.py` | Async OpenAI SDK wrapper (Responses API & Vector Stores) | API key, payload, event streams | Typed stream events / API dicts | HTTPS to OpenAI API |
+| `src/infrastructure/security.py` | `SecurityManager` (Fernet), `ConfigManager` | Plaintext/ciphertext key, `UserConfig` | Encrypted/decrypted string, `UserConfig` | Reads/writes `.secret.key` and `config.json` |
+| `src/core/utils.py` | Frozen/MSIX detection, path resolution, citation cleanup | Relative paths, raw text | Resolved `Path`, cleaned Markdown | OS API (`GetCurrentPackageFullName` on Windows) |
+| `src/core/pricing.py` | Immutable `PRICING_TABLE`, `calculate_max_output_tokens`, `CostCalculator` | `model_name`, `StreamUsage` | `int` token cap / formatted USD string | None |
+| `src/core/prompts.py` | `PromptManager` loading `system_prompts.json` | Mode name | Prompt string / mode list | Reads `system_prompts.json` |
+| `src/core/errors.py` | Translate OpenAI/runtime exceptions to Japanese guidance | `Exception` | User-facing Japanese message | None |
+| `src/core/resilience.py` | Retry policy (`tenacity`) for transient API errors | Retryable exceptions | Decorator | Wait/retry backoff |
+| `src/core/logger.py` | `structlog` + stdlib logging setup & benign socket filter | Optional `log_file: Path` | Configured logger | Writes `logs/app.log` |
+| `src/core/docx_exporter.py` | Convert Markdown (incl. tables) to `.docx` | `markdown_text`, `output_path` | Writes DOCX file | Local file write |
+| `src/ui/app_view.py` | Main Flet view (`SyukatsuSupportApp`) & event handlers | `ft.Page`, user events | Renders UI, dispatches to `AppState` | UI state, file pickers, async tasks |
+| `src/ui/panels.py` | AppBar, Simple/Advanced/Right panel builders | `AppState`, callbacks | Widget dataclasses | UI construction |
+| `src/ui/dialogs.py` | Info/error, API key, clear context, high-cost, save format, about dialogs | `ft.Page`, callbacks | Displays `ft.AlertDialog` | UI state |
+| `src/ui/rag_manager.py` | `RAGManagerDialog` for Vector Store & file management | `ft.Page`, `RAGUseCase` | Displays dialog | Network via `RAGUseCase`, file picker |
+| `src/ui/report_saver.py` | Filename formatting & `.docx`/`.txt`/error log saving | Content, `Path`, `fmt` | Writes file | Local file write |
+| `build.py` | PyInstaller `--onedir`, version resource, DPI manifest, DLL neutralization | `pyproject.toml` | `dist/syukatsu-support/` | Subprocess, binary patch, file write |
+| `package_msix.py` | MSIX manifest substitution, secret sanitization, layout/archive check, MakeAppx | `AppxManifest.xml`, env vars | `dist/syukatsu-support.msix` | Subprocess (`MakeAppx.exe`/`MakePri.exe`), file write |
+
+## 4. Data & State Schema
+- **Data Directory (`src/core/utils.py::get_app_data_dir`)**:
+  - Dev/test: `./data`
+  - Frozen (PyInstaller/MSIX): `%LOCALAPPDATA%\BottiLLC\SyukatsuSupport`
+- **Persistent Files**:
+  - `config.json`: `UserConfig` JSON (`api_key` Fernet-encrypted, `view_mode`, `model`, `reasoning_effort`, `system_prompt_mode`, `last_response_id`, `last_response_model`, `active_pdf_path`, `analysis_method`, `current_vector_store_id`, `use_file_search`).
+  - `.secret.key`: Fernet symmetric key file (auto-created by `SecurityManager`).
+  - `system_prompts.json`: Mapping of analysis mode names (`財務分析`, `人的資本分析`, `志望動機検討`, etc.) to developer prompt strings.
+  - `logs/app.log`: Structured application log.
+- **Core Enums & Constants (`src/models.py`)**:
+  - `ViewMode`: `SIMPLE = "simple"`, `ADVANCED = "advanced"`
+  - `AnalysisMethod`: `DIRECT = "direct"`, `RAG = "rag"`
+  - `ADVANCED_MODELS`: `("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna")`
+  - `HIGH_COST_MODELS`: `frozenset({"gpt-6.3-astra"})`
+  - `REASONING_NONE_SUPPORTED_MODELS`: `frozenset({"gpt-6.1-terra", "gpt-6-luna"})`
+  - `AppConfigDefaults`: `DEFAULT_MODEL = "gpt-6.2-sol"`, `DEFAULT_REASONING = "high"`, `DEFAULT_VIEW_MODE = ViewMode.SIMPLE`, `DEFAULT_MAX_OUTPUT_TOKENS = 128_000`
+- **Pricing Constants (`src/core/pricing.py`)**:
+  - `JPY_PER_USD = 160.0`, `DEFAULT_BUDGET_JPY = 300.0`, `ASTRA_BUDGET_JPY = 1_500.0`, `MODEL_MAX_OUTPUT_TOKENS = 128_000`
+  - `CACHE_WRITE_30M_MULTIPLIER = 1.25`, `CACHE_WRITE_12H_MULTIPLIER = 2.5`
+
+## 5. Design Invariants & Failure Boundaries
+- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.50"`) MUST match `src/__init__.py::APP_VERSION`. `build.py` and `package_msix.py` pad 2-part versions to 4-part Windows format (`2.50.0.0`); `tests/test_packaging.py` enforces parity.
+- **Model / Reasoning Interlock**: `ResponseRequestPayload` and `supports_reasoning_none(model)` enforce that `reasoning.effort == "none"` is allowed only on `gpt-6.1-terra` and `gpt-6-luna`.
+- **Developer Role Invariant**: `InputMessage.validate_developer_content` forbids `InputFileContent` in `developer` messages.
+- **Explicit Prompt Caching**: `supports_explicit_prompt_cache(model)` enables explicit breakpoints only for `gpt-5.6*` and `gpt-6*` models.
+- **Secret Exclusion in Packaging**: `package_msix.py::validate_staging_layout` rejects `.secret.key`, `config.json`, or other secret/config files inside the MSIX staging directory.
+- **MSIX Release Strictness**: `.github/workflows/build-msix.yml` runs `--strict-identity` on release events and rejects placeholder Identity/Publisher values.
+- **No Backup Subsystem**: Do not introduce `backup_manager.py`, ZIP backups, or backup UI controls (`AGENTS.md`).
+
+## 6. Debug Checkpoints
+- **Logs**: `./data/logs/app.log` (dev) or `%LOCALAPPDATA%\BottiLLC\SyukatsuSupport\logs\app.log` (frozen).
+- **Smoke Test**: `uv run python app.py --smoke-test --smoke-test-report <path>` verifies packaged/runtime startup without manual GUI interaction.
+- **High-Risk Boundaries**:
+  - OpenAI Responses API streaming & resume (`src/infrastructure/openai_client.py`, `src/application/usecases/llm_usecase.py`)
+  - Citation marker stripping vs valid `[P.xx 【...】]` references (`src/core/utils.py::clean_citation_markers`)
+  - MSIX manifest & staging validation (`package_msix.py`, `tests/test_packaging.py`)
+- **Minimal Repro / Verification**:
+  - `uv run pytest tests/test_packaging.py -q` (version & MSIX invariants)
+  - `uv run pytest -q` (full test suite with branch coverage)
