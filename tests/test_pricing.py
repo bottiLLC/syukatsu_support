@@ -64,8 +64,10 @@ class TestPricingTable:
     @pytest.mark.parametrize(
         "model_key",
         [
+            "gpt-6.3-astra",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
+            "gpt-6.1-terra",
             "gpt-6-astra",
             "gpt-6.1-sol",
             "gpt-6-luna",
@@ -83,11 +85,13 @@ class TestPricingTable:
     @pytest.mark.parametrize(
         "model, expected_input, expected_output, expected_cached",
         [
-            # GPT-6.2 / GPT-6 Series (Official)
-            ("gpt-6.2-astra", 8.00, 40.00, 0.40),
+            # GPT-6.3 / GPT-6.2 / GPT-6.1 / GPT-6 Series (Official)
+            ("gpt-6.3-astra", 8.00, 40.00, 0.40),
             ("gpt-6.2-sol", 2.00, 10.00, 0.10),
+            ("gpt-6.1-terra", 1.00, 5.00, 0.05),
             ("gpt-6-luna", 0.10, 0.50, 0.01),
             # Legacy / Compatibility Series
+            ("gpt-6.2-astra", 8.00, 40.00, 0.40),
             ("gpt-6-astra", 10.00, 50.00, 1.00),
             ("gpt-6.1-sol", 2.00, 10.00, 0.10),
             ("gpt-5.6-sol", 5.00, 30.00, 0.50),
@@ -163,3 +167,13 @@ class TestCostCalculator:
         res = CostCalculator.calculate("gpt-6.2-sol", usage)
         # 4000 * (2.0 * 1.25) / 1M = 0.01000
         assert res == "Cost: $0.01000 | In: 4000 (Cache: 0, Write: 4000) | Out: 0"
+
+    def test_calculate_gpt_6_1_terra_standard_and_cached(self) -> None:
+        """gpt-6.1-terra の通常入力 + キャッシュ読込 + 出力のコスト計算を検証します。"""
+        # gpt-6.1-terra: input=1.0, cached=0.05, output=5.0
+        usage = StreamUsage(input_tokens=10_000, cached_tokens=8_000, output_tokens=1_000)
+        res = CostCalculator.calculate("gpt-6.1-terra", usage)
+        # uncached = 2000 * 1.0/1M = 0.00200
+        # cached = 8000 * 0.05/1M = 0.00040
+        # output = 1000 * 5.0/1M = 0.00500 -> total = 0.00740
+        assert res == "Cost: $0.00740 | In: 10000 (Cache: 8000) | Out: 1000"

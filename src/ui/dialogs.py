@@ -190,7 +190,7 @@ def open_high_cost_model_dialog(
 
     msg = (
         f"{model_name} は最上位の高度推論モデルであり、"
-        "gpt-6.2-sol や gpt-6-luna と比較して高額なコストが発生する可能性があります。モデルを変更しますか？"
+        "gpt-6.2-sol や gpt-6.1-terra、gpt-6-luna と比較して高額なコストが発生する可能性があります。モデルを変更しますか？"
     )
     dlg = ft.AlertDialog(
         title=ft.Text("確認"),

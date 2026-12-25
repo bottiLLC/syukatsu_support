@@ -37,6 +37,21 @@ def supports_explicit_prompt_cache(model: str) -> bool:
     return model.startswith(("gpt-5.6", "gpt-6"))
 
 
+ADVANCED_MODELS: Final[tuple[str, ...]] = (
+    "gpt-6.3-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6-luna",
+)
+HIGH_COST_MODELS: Final[frozenset[str]] = frozenset({"gpt-6.3-astra"})
+REASONING_NONE_SUPPORTED_MODELS: Final[frozenset[str]] = frozenset({"gpt-6.1-terra", "gpt-6-luna"})
+
+
+def supports_reasoning_none(model: str) -> bool:
+    """Return True if the model supports reasoning.effort == 'none'."""
+    return model in REASONING_NONE_SUPPORTED_MODELS
+
+
 class ViewMode(StrEnum):
     """UI表示モード定義。"""
 
@@ -239,10 +254,11 @@ class ResponseRequestPayload(BaseModel):
 
     @model_validator(mode="after")
     def validate_model_and_reasoning(self) -> Self:
-        """モデルと推論強度の整合性を検証します。'none' は gpt-6-luna のみ利用可能です。"""
-        if self.reasoning and self.reasoning.effort == "none" and self.model != "gpt-6-luna":
+        """モデルと推論強度の整合性を検証します。'none' は対応モデルのみ利用可能です。"""
+        if self.reasoning and self.reasoning.effort == "none" and not supports_reasoning_none(self.model):
+            supported = ", ".join(sorted(REASONING_NONE_SUPPORTED_MODELS))
             raise ValueError(
-                f"モデル '{self.model}' では推論強度 'none' は利用できません。'none' は gpt-6-luna のみ対応しています。"
+                f"モデル '{self.model}' では推論強度 'none' は利用できません。'none' は {supported} のみ対応しています。"
             )
         return self
 

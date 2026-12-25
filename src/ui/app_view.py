@@ -27,7 +27,14 @@ import flet as ft
 from src import APP_VERSION
 from src.core.prompts import MODE_FINANCIAL
 from src.core.utils import clean_citation_markers, extract_markdown_content, get_resource_path
-from src.models import AnalysisMethod, AppConfigDefaults, ReasoningEffort, ViewMode
+from src.models import (
+    HIGH_COST_MODELS,
+    AnalysisMethod,
+    AppConfigDefaults,
+    ReasoningEffort,
+    ViewMode,
+    supports_reasoning_none,
+)
 from src.state import AppState
 from src.styles import UI_COLORS
 from src.ui.dialogs import (
@@ -400,7 +407,7 @@ class SyukatsuSupportApp:
         """モデル変更イベントを処理し、推論強度選択肢の動的切替および高額モデル選択時の警告を行います。"""
         selected_model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
 
-        if selected_model == "gpt-6-luna":
+        if supports_reasoning_none(selected_model):
             opts = ["max", "xhigh", "high", "medium", "low", "none"]
         else:
             opts = ["max", "xhigh", "high", "medium", "low"]
@@ -413,7 +420,7 @@ class SyukatsuSupportApp:
             self.reasoning_combo.value = opts[0]
             self.state.config.reasoning_effort = cast(ReasoningEffort, opts[0])
 
-        if selected_model == "gpt-6.2-astra":
+        if selected_model in HIGH_COST_MODELS:
 
             def cancel_change() -> None:
                 self.model_combo.value = AppConfigDefaults.DEFAULT_MODEL
@@ -424,6 +431,7 @@ class SyukatsuSupportApp:
                     self.reasoning_combo.value = "medium"
                     self.state.config.reasoning_effort = "medium"
                 self.state.config.model = AppConfigDefaults.DEFAULT_MODEL
+                self.state.save_config()
 
             open_high_cost_model_dialog(self.page, selected_model, on_cancel=cancel_change)
 
@@ -436,7 +444,7 @@ class SyukatsuSupportApp:
         raw_effort = self.reasoning_combo.value or AppConfigDefaults.DEFAULT_REASONING
         valid_efforts = (
             ["max", "xhigh", "high", "medium", "low", "none"]
-            if self.state.config.model == "gpt-6-luna"
+            if supports_reasoning_none(self.state.config.model)
             else ["max", "xhigh", "high", "medium", "low"]
         )
         if raw_effort in valid_efforts:

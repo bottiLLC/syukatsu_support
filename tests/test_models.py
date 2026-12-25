@@ -59,25 +59,26 @@ def test_response_request_payload_normalization() -> None:
     assert msg.content[0].text == "Hello World"
 
 
-def test_reasoning_effort_luna_none_allowed() -> None:
-    """gpt-6-luna では推論強度 none が許可されることを検証します。"""
+@pytest.mark.parametrize("allowed_model", ["gpt-6-luna", "gpt-6.1-terra"])
+def test_reasoning_effort_none_allowed_for_supported_models(allowed_model: str) -> None:
+    """gpt-6-luna および gpt-6.1-terra では推論強度 none が許可されることを検証します。"""
     from src.models import ReasoningOptions
 
     payload = ResponseRequestPayload(
-        model="gpt-6-luna",
-        input="Test Luna",
+        model=allowed_model,
+        input="Test Allowed None",
         reasoning=ReasoningOptions(effort="none"),
     )
     assert payload.reasoning is not None
     assert payload.reasoning.effort == "none"
 
 
-@pytest.mark.parametrize("disallowed_model", ["gpt-6.2-astra", "gpt-6.2-sol"])
+@pytest.mark.parametrize("disallowed_model", ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
 def test_reasoning_effort_none_disallowed_for_astra_and_sol(disallowed_model: str) -> None:
-    """gpt-6.2-astra および gpt-6.2-sol では推論強度 none が禁止されることを検証します。"""
+    """gpt-6.3-astra、gpt-6.2-astra および gpt-6.2-sol では推論強度 none が禁止されることを検証します。"""
     from src.models import ReasoningOptions
 
-    with pytest.raises(ValidationError, match="gpt-6-luna のみ対応しています"):
+    with pytest.raises(ValidationError, match="のみ対応しています"):
         ResponseRequestPayload(
             model=disallowed_model,
             input="Test Disallowed",
@@ -90,7 +91,7 @@ def test_reasoning_effort_standard_levels_allowed(effort: str) -> None:
     """max, xhigh, high, medium, low は全モデルで許可されることを検証します。"""
     from src.models import ReasoningOptions
 
-    for model in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]:
+    for model in ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]:
         payload = ResponseRequestPayload(
             model=model,
             input="Test Standard",
@@ -239,8 +240,10 @@ def test_stream_usage_cache_write_defaults() -> None:
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
+        ("gpt-6.3-astra", True),
         ("gpt-6.2-sol", True),
         ("gpt-6.2-astra", True),
+        ("gpt-6.1-terra", True),
         ("gpt-6-luna", True),
         ("gpt-5.6-sol", True),
         ("gpt-5.4", False),

@@ -25,7 +25,13 @@ import flet as ft
 
 from src.core.prompts import MODE_ENTRY_SHEET, MODE_FINANCIAL, MODE_HUMAN_CAPITAL
 from src.core.utils import get_api_key_storage_label
-from src.models import AnalysisMethod, AppConfigDefaults, ViewMode
+from src.models import (
+    ADVANCED_MODELS,
+    AnalysisMethod,
+    AppConfigDefaults,
+    ViewMode,
+    supports_reasoning_none,
+)
 from src.state import AppState
 from src.styles import UI_COLORS
 
@@ -395,13 +401,13 @@ def build_advanced_panel(
     )
 
     current_model = state.config.model
-    if current_model not in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]:
+    if current_model not in ADVANCED_MODELS:
         current_model = AppConfigDefaults.DEFAULT_MODEL
         state.config.model = current_model
 
     reasoning_opts = (
         ["max", "xhigh", "high", "medium", "low", "none"]
-        if current_model == "gpt-6-luna"
+        if supports_reasoning_none(current_model)
         else ["max", "xhigh", "high", "medium", "low"]
     )
     if state.config.reasoning_effort not in reasoning_opts:
@@ -409,11 +415,7 @@ def build_advanced_panel(
 
     model_combo = ft.Dropdown(
         label="モデル",
-        options=[
-            ft.dropdown.Option("gpt-6.2-astra"),
-            ft.dropdown.Option("gpt-6.2-sol"),
-            ft.dropdown.Option("gpt-6-luna"),
-        ],
+        options=[ft.dropdown.Option(m) for m in ADVANCED_MODELS],
         value=state.config.model,
         expand=True,
         dense=True,

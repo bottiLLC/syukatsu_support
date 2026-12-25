@@ -248,3 +248,83 @@ async def test_ui_about_dialog_contains_privacy_and_license() -> None:
     urls = [btn.url for btn in buttons]
     assert PRIVACY_POLICY_URL in urls
     assert LICENSE_URL in urls
+
+
+@pytest.mark.asyncio
+async def test_ui_advanced_model_options_and_legacy_fallback() -> None:
+    """詳細モードのモデル選択肢に gpt-6.3-astra / gpt-6.1-terra が含まれ、旧 gpt-6.2-astra がフォールバックされることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.model = "gpt-6.2-astra"
+    app = SyukatsuSupportApp(page, state)
+
+    option_keys = [opt.key for opt in app.model_combo.options]
+    assert option_keys == ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]
+    assert "gpt-6.2-astra" not in option_keys
+    assert state.config.model == "gpt-6.2-sol"
+    assert app.model_combo.value == "gpt-6.2-sol"
+
+
+@pytest.mark.asyncio
+async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
+    """gpt-6.1-terra で推論強度 none が選択でき、gpt-6.3-astra 切替時に警告とキャンセル復帰が行われることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    app.model_combo.value = "gpt-6.1-terra"
+    await app._on_model_change(MagicMock())
+    terra_efforts = [opt.key for opt in app.reasoning_combo.options]
+    assert "none" in terra_efforts
+    assert state.config.model == "gpt-6.1-terra"
+
+    app.reasoning_combo.value = "none"
+    app.model_combo.value = "gpt-6.3-astra"
+    await app._on_model_change(MagicMock())
+    astra_efforts = [opt.key for opt in app.reasoning_combo.options]
+    assert "none" not in astra_efforts
+    assert app.reasoning_combo.value == "medium"
+    assert state.config.reasoning_effort == "medium"
+    assert len(page.overlay) == 1
+    dlg = page.overlay[0]
+    assert isinstance(dlg, ft.AlertDialog)
+    assert isinstance(dlg.content, ft.Text)
+    assert "gpt-6.3-astra" in dlg.content.value
+    assert "gpt-6.1-terra" in dlg.content.value
+
+    cancel_btn = next(a for a in dlg.actions if isinstance(a, ft.TextButton) and a.content == "いいえ")
+    assert cancel_btn.on_click is not None
+    cancel_btn.on_click(MagicMock())
+    assert app.model_combo.value == "gpt-6.2-sol"
+    assert state.config.model == "gpt-6.2-sol"
+    assert dlg.open is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("previous_model", ["gpt-6.3-astra", "gpt-6.1-terra"])
+async def test_simple_mode_preset_keeps_gpt_6_2_sol(
+    previous_model: str,
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """かんたんモードのプリセット実行時は直前の詳細モデルに関わらず gpt-6.2-sol が使用されることを検証します。"""
+    from src.core.prompts import MODE_FINANCIAL
+
+    pdf_file = tmp_path / "sample.pdf"  # type: ignore[operator]
+    pdf_file.write_bytes(b"%PDF-1.4 sample content")
+
+    state = AppState()
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.model = previous_model
+    state.config.active_pdf_path = str(pdf_file)
+
+    monkeypatch.setattr(state, "handle_submit", AsyncMock())
+    await state.handle_preset_submit(MODE_FINANCIAL)
+
+    assert state.config.model == "gpt-6.2-sol"
