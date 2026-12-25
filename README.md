@@ -23,7 +23,7 @@ OpenAI Responses API を活用し、有価証券報告書等の企業開示資�
 
 ### 概要
 
-**SYUKATSU Support (v2.50)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。初心者向けの**かんたんモード**（ワンクリック定型3大分析）と、モデル・推論強度・システムプロンプト・分析方式（直接PDF分析 / RAG）を細かく制御できる**詳細モード**を備えています。
+**SYUKATSU Support (v2.5.0)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。初心者向けの**かんたんモード**（ワンクリック定型3大分析）と、モデル・推論強度・システムプロンプト・分析方式（直接PDF分析 / RAG）を細かく制御できる**詳細モード**を備えています。
 
 #### 主な機能
 - **かんたんモードと定型3大分析**: `財務分析`・`人的資本分析`・`志望動機検討` のワンクリック実行に対応。分析ごとにコンテキストを初期化し、独立したレポートを生成します。
@@ -75,7 +75,7 @@ uv run python package_msix.py
 
 ### Overview
 
-**SYUKATSU Support (v2.50)** is a cross-platform desktop application built with **Flet** and **Pydantic v2** that analyzes corporate PDFs and Vector Store knowledge bases via the **OpenAI Responses API** (`/responses`). It offers both a **Simple Mode** (one-click preset analyses for Financial Analysis, Human Capital Analysis, and Entry Sheet / Motivation Strategy) and an **Advanced Mode** with granular control over models, reasoning effort, system prompts, direct PDF analysis (`direct`), and `file_search` RAG (`rag`).
+**SYUKATSU Support (v2.5.0)** is a cross-platform desktop application built with **Flet** and **Pydantic v2** that analyzes corporate PDFs and Vector Store knowledge bases via the **OpenAI Responses API** (`/responses`). It offers both a **Simple Mode** (one-click preset analyses for Financial Analysis, Human Capital Analysis, and Entry Sheet / Motivation Strategy) and an **Advanced Mode** with granular control over models, reasoning effort, system prompts, direct PDF analysis (`direct`), and `file_search` RAG (`rag`).
 
 #### Key Features
 - **Preset Analyses**: One-click `財務分析`, `人的資本分析`, and `志望動機検討` with per-run context reset.

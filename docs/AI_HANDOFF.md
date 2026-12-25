@@ -1,8 +1,8 @@
-# AI Handoff Specification — SYUKATSU Support (v2.50)
+# AI Handoff Specification — SYUKATSU Support (v2.5.0)
 
 ## 1. Purpose & Runtime
 - **Scope**: Windows/cross-platform desktop AI assistant analyzing corporate disclosure PDFs (e.g., 有価証券報告書) and OpenAI Vector Stores via the OpenAI Responses API (`/responses`), exporting Markdown reports to `.docx`/`.txt`.
-- **Version**: `2.50` (`pyproject.toml`, `src/__init__.py` `APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.50.0.0` in `AppxManifest.xml`).
+- **Version**: `2.5.0` (`pyproject.toml`, `src/__init__.py` `APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.5.0.0` in `AppxManifest.xml`).
 - **Stack**: Python `>=3.14`, `flet==1.1.4`, `flet-desktop==1.1.4`, `openai==2.15.0`, `pydantic>=2.0.0`, `cryptography`, `tenacity`, `structlog>=25.5.0`, `python-docx>=1.2.0`.
 - **Dev/CI Tools**: `uv`, `pytest` (`--cov=src --cov-branch`), `pytest-asyncio`, `hypothesis`, `respx`, `ruff`, `mypy` (`strict = true`), `pyinstaller>=6.19.0`, `vulture>=2.16`.
 - **Entrypoints**: `app.py` (GUI launcher & `--smoke-test [--smoke-test-report <path>]`), `src/app.py` (`main(page: ft.Page)`), `build.py` (PyInstaller `--onedir` + DPI manifest + PE checksum), `package_msix.py` (MSIX staging/validation/MakeAppx), `installer.iss` (Inno Setup 6).
@@ -45,7 +45,7 @@ flowchart TD
 | File / Module | Responsibility | Inputs (Args / State) | Outputs / Return | Side Effects (DB / File / Session / Network) |
 | :--- | :--- | :--- | :--- | :--- |
 | `app.py` | Root entry point, `sys.path` setup, smoke test runner | `sys.argv` (`--smoke-test`, `--smoke-test-report`) | Exit code / JSON report | Launches Flet app or writes smoke report |
-| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.50"` | None |
+| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.5.0"` | None |
 | `src/app.py` | Flet `main(page)` init & top-level error boundary | `ft.Page` | `None` | Calls `setup_logging()`, builds `SyukatsuSupportApp` |
 | `src/models.py` | Pydantic v2 config, request payload, stream event schemas | Raw dicts / model IDs / reasoning effort | Validated immutable/typed models | None |
 | `src/state.py` | Reactive orchestrator (`AppState`), `build_input_messages` | User actions, `UserConfig`, callbacks | Stream updates via `_notify` | Reads/saves config, invokes OpenAI via usecases |
@@ -89,7 +89,7 @@ flowchart TD
   - `CACHE_WRITE_30M_MULTIPLIER = 1.25`, `CACHE_WRITE_12H_MULTIPLIER = 2.5`
 
 ## 5. Design Invariants & Failure Boundaries
-- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.50"`) MUST match `src/__init__.py::APP_VERSION`. `build.py` and `package_msix.py` pad 2-part versions to 4-part Windows format (`2.50.0.0`); `tests/test_packaging.py` enforces parity.
+- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.5.0"`) MUST match `src/__init__.py::APP_VERSION`. `build.py` and `package_msix.py` pad 2-part versions to 4-part Windows format (`2.5.0.0`); `tests/test_packaging.py` enforces parity.
 - **Model / Reasoning Interlock**: `ResponseRequestPayload` and `supports_reasoning_none(model)` enforce that `reasoning.effort == "none"` is allowed only on `gpt-6.1-terra` and `gpt-6-luna`.
 - **Developer Role Invariant**: `InputMessage.validate_developer_content` forbids `InputFileContent` in `developer` messages.
 - **Explicit Prompt Caching**: `supports_explicit_prompt_cache(model)` enables explicit breakpoints only for `gpt-5.6*` and `gpt-6*` models.
