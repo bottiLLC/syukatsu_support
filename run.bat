@@ -41,7 +41,12 @@ if %errorlevel% neq 0 (
         exit /b 1
     )
     echo [INFO] 'uv' installed successfully.
+    for /f "delims=" %%i in ('python -c "import sysconfig, site; print(sysconfig.get_path(\"scripts\") + \";\" + site.getusersitepackages().replace(\"site-packages\", \"Scripts\"))"') do set "PATH=%%i;%PATH%"
 )
+
+set "UV_CMD=uv"
+where uv >nul 2>&1
+if %errorlevel% neq 0 set "UV_CMD=python -m uv"
 
 :: 3. Auto-detect Python entry point with multi-tier path resolution
 set "ENTRY_POINT="
@@ -100,7 +105,7 @@ echo [INFO] Working directory: %PROJ_ROOT%
 :: 4. Auto-create .venv and sync package dependencies
 if not exist ".venv" (
     echo [INFO] Creating virtual environment...
-    uv venv --python python
+    %UV_CMD% venv --python python
     if %errorlevel% neq 0 (
         echo [ERROR] Failed to create virtual environment .venv.
         echo.
@@ -112,7 +117,7 @@ if not exist ".venv" (
 
 if exist "pyproject.toml" (
     echo [INFO] Syncing dependencies...
-    uv sync
+    %UV_CMD% sync
     if %errorlevel% neq 0 (
         echo [ERROR] Dependency sync [uv sync] failed.
         echo Please check your pyproject.toml configuration.
@@ -129,9 +134,9 @@ echo.
 
 findstr /i "streamlit" pyproject.toml >nul 2>&1
 if %errorlevel% equ 0 (
-    uv run streamlit run "%ENTRY_POINT%" --server.headless false
+    %UV_CMD% run streamlit run "%ENTRY_POINT%" --server.headless false
 ) else (
-    uv run python "%ENTRY_POINT%"
+    %UV_CMD% run python "%ENTRY_POINT%"
 )
 
 if %errorlevel% neq 0 (

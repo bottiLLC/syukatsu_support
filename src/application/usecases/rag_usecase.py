@@ -67,8 +67,19 @@ class RAGUseCase:
     async def upload_and_index_file(self, file_path: str, store_id: str) -> None:
         """ファイルをストレージにアップロードし、Vector Store へ関連付け（インデックス）します。"""
         f_obj = await self.client.upload_file(file_path=file_path)
-        batch = await self.client.create_file_batch(vector_store_id=store_id, file_ids=[f_obj.id])
-        await self.client.poll_batch_status(vector_store_id=store_id, batch_id=batch.id)
+        try:
+            batch = await self.client.create_file_batch(vector_store_id=store_id, file_ids=[f_obj.id])
+        except Exception:
+            try:
+                await self.client.delete_file(file_id=f_obj.id)
+            except Exception as cleanup_err:
+                log.warning(
+                    "アップロード済みファイルのクリーンアップに失敗しました", file_id=f_obj.id, error=str(cleanup_err)
+                )
+            raise
+        status = await self.client.poll_batch_status(vector_store_id=store_id, batch_id=batch.id)
+        if status != "completed":
+            raise RuntimeError(f"Vector Store へのインデックス処理が失敗しました (status={status})")
 
     async def delete_file_from_store_and_storage(self, store_id: str, file_id: str) -> None:
         """Vector Store からファイルのリンクを解除し、物理ストレージからも削除します。"""

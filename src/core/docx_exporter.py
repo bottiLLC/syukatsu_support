@@ -101,6 +101,14 @@ def _render_table(doc: DocxDocument, table_lines: list[str]) -> None:
     doc.add_paragraph()
 
 
+_XML_ILLEGAL_CHARS_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sanitize_xml_text(text: str) -> str:
+    """XML 1.0 で禁止されている制御文字を除去します。"""
+    return _XML_ILLEGAL_CHARS_PATTERN.sub("", text)
+
+
 def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path:
     """Markdown形式のテキストをWord (.docx) ファイルとして出力します。
 
@@ -122,7 +130,7 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
     normal_style.font.size = Pt(10.5)
     normal_style.font.color.rgb = RGBColor(0x2C, 0x3E, 0x50)
 
-    lines = markdown_text.splitlines()
+    lines = _sanitize_xml_text(markdown_text).splitlines()
     table_buffer: list[str] = []
 
     def flush_table() -> None:

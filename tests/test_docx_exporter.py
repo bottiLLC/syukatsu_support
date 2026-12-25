@@ -89,3 +89,13 @@ def test_export_markdown_edge_cases(tmp_path: Path) -> None:
     assert len(doc.tables) == 1
     assert doc.tables[0].cell(1, 0).text == "1"
     assert doc.tables[0].cell(1, 2).text == ""
+
+
+def test_export_markdown_sanitizes_xml_illegal_control_chars(tmp_path: Path) -> None:
+    """XML禁止制御文字が含まれていてもクラッシュせずDOCX出力できることを検証します。"""
+    sample_md = "先頭\x00テスト\x08文字列\x1b末尾\x1f"
+    output_file = tmp_path / "control_chars.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    assert result_path.exists()
+    doc = docx.Document(str(result_path))
+    assert doc.paragraphs[0].text == "先頭テスト文字列末尾"

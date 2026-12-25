@@ -44,6 +44,9 @@ class RAGManagerDialog:
         self.current_store_id: str | None = None
         self.current_store_file_count: int = 0
         self.selected_file_id: str | None = None
+        self._is_busy: bool = False
+        self._files_load_seq: int = 0
+        self._closed_notified: bool = False
 
         self.status_text = ft.Text("Ready", size=12)
         self.store_table = ft.DataTable(
@@ -127,6 +130,7 @@ class RAGManagerDialog:
         )
 
         return ft.AlertDialog(
+            modal=True,
             title=ft.Row(
                 [
                     ft.Text("ナレッジベース管理 (RAG Management)"),
@@ -135,6 +139,7 @@ class RAGManagerDialog:
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             ),
             content=content,
+            on_dismiss=self._on_dialog_dismiss,
         )
 
     def _set_status(self, msg: str) -> None:
@@ -143,23 +148,46 @@ class RAGManagerDialog:
         self.page.update()
 
     def _update_store_buttons(self) -> None:
-        """選択状態に応じて操作ボタンの活性/非活性を切り替えます。"""
+        """選択状態およびビジー状態に応じて操作ボタンの活性/非活性を切り替えます。"""
         has_sel = self.current_store_id is not None
-        self.rename_store_btn.disabled = not has_sel
-        self.del_store_btn.disabled = not has_sel
-        self.upload_file_btn.disabled = not has_sel
-        if not has_sel:
-            self.del_file_btn.disabled = True
+        busy = self._is_busy
+        self.create_store_btn.disabled = busy
+        self.rename_store_btn.disabled = busy or not has_sel
+        self.del_store_btn.disabled = busy or not has_sel
+        self.upload_file_btn.disabled = busy or not has_sel
+        self.del_file_btn.disabled = busy or not has_sel or self.selected_file_id is None
+
+    def _close_sub_dialog(self, modal: ft.AlertDialog) -> None:
+        """子ダイアログを閉じて overlay から除去します。"""
+        modal.open = False
+        if modal in self.page.overlay:
+            self.page.overlay.remove(modal)
+        self.page.update()
+
+    def _notify_closed_once(self) -> None:
+        """親画面のリフレッシュ通知を一度だけ発行します。"""
+        if not self._closed_notified:
+            self._closed_notified = True
+            if self.on_close_refresh:
+                self.page.run_task(self.on_close_refresh)
+
+    def _on_dialog_dismiss(self, _e: ft.Event[ft.DialogControl]) -> None:
+        """モーダルが閉じられた際のクリーンアップと親画面更新。"""
+        if self.dialog in self.page.overlay:
+            self.page.overlay.remove(self.dialog)
+        self._notify_closed_once()
 
     def _close_dialog(self, _e: ft.Event[ft.IconButton]) -> None:
         """RAG管理モーダルを閉じ、必要なら親画面を更新します。"""
         self.dialog.open = False
+        if self.dialog in self.page.overlay:
+            self.page.overlay.remove(self.dialog)
         self.page.update()
-        if self.on_close_refresh:
-            self.page.run_task(self.on_close_refresh)
+        self._notify_closed_once()
 
     async def open(self) -> None:
         """モーダルを表示して初期ストア一覧をロードします。"""
+        self._closed_notified = False
         self.page.overlay.append(self.dialog)
         self.dialog.open = True
         self.page.update()
@@ -187,10 +215,12 @@ class RAGManagerDialog:
             self.current_store_id = None
             self.current_store_file_count = 0
 
+        self.selected_file_id = None
         self._update_store_buttons()
         if self.current_store_id:
             await self.refresh_files(self.current_store_id)
         else:
+            self._files_load_seq += 1
             self.file_table.rows.clear()
         self.page.update()
 
@@ -253,9 +283,13 @@ class RAGManagerDialog:
 
     async def refresh_files(self, store_id: str) -> None:
         """選択された Vector Store 内のファイル一覧を取得してテーブルを再描画します。"""
+        self._files_load_seq += 1
+        seq = self._files_load_seq
         self._set_status(f"Loading files for {store_id}...")
         try:
             files: list[dict[str, Any]] = await self.rag_usecase.list_files_in_store(store_id)
+            if seq != self._files_load_seq or store_id != self.current_store_id:
+                return
             if not files:
                 self._set_status("No files found.")
                 self.file_table.rows.clear()
@@ -278,40 +312,49 @@ class RAGManagerDialog:
                 self.file_table.rows = rows
                 self._set_status(f"Loaded {len(files)} files.")
         except Exception as err:
+            if seq != self._files_load_seq or store_id != self.current_store_id:
+                return
             self._set_status(f"Error loading files: {err}")
 
         self.selected_file_id = None
-        self.del_file_btn.disabled = True
+        self._update_store_buttons()
         self.page.update()
 
     async def _on_delete_store(self, _e: ft.Event[ft.Button]) -> None:
         """選択された Vector Store の削除確認モーダルを表示します。"""
-        if not self.current_store_id:
+        if self._is_busy or not self.current_store_id:
             return
         if self.current_store_file_count > 0:
             self._set_status("ファイルが登録されているVector Storeは削除できません。")
             return
+        target_store_id = self.current_store_id
 
         async def do_delete(modal: ft.AlertDialog) -> None:
-            modal.open = False
-            self.page.update()
+            self._close_sub_dialog(modal)
+            if self._is_busy:
+                return
+            self._is_busy = True
+            self._update_store_buttons()
             self._set_status("Deleting Vector Store...")
             try:
-                if self.current_store_id:
-                    await self.rag_usecase.delete_vector_store(self.current_store_id)
+                await self.rag_usecase.delete_vector_store(target_store_id)
                 await self.refresh_stores()
                 self._set_status("Deleted Vector Store.")
             except Exception as err:
                 self._set_status(f"Error: {err}")
+            finally:
+                self._is_busy = False
+                self._update_store_buttons()
+                self.page.update()
 
         def confirm_del(_ev: ft.Event[ft.TextButton]) -> None:
             self.page.run_task(do_delete, dlg_modal)
 
         def cancel_del(_ev: ft.Event[ft.TextButton]) -> None:
-            dlg_modal.open = False
-            self.page.update()
+            self._close_sub_dialog(dlg_modal)
 
         dlg_modal = ft.AlertDialog(
+            modal=True,
             title=ft.Text("確認"),
             content=ft.Text("本当にこのVector Storeを削除しますか？"),
             actions=[
@@ -325,32 +368,37 @@ class RAGManagerDialog:
 
     async def _on_rename_store(self, _e: ft.Event[ft.Button]) -> None:
         """Vector Store 名称変更モーダルを表示します。"""
-        if not self.current_store_id:
+        if self._is_busy or not self.current_store_id:
             return
+        target_store_id = self.current_store_id
         name_field = ft.TextField(label="新しい名前", autofocus=True)
 
         async def do_rename(modal: ft.AlertDialog, new_name: str) -> None:
-            modal.open = False
-            self.page.update()
-            if not new_name.strip():
+            self._close_sub_dialog(modal)
+            if self._is_busy or not new_name.strip():
                 return
+            self._is_busy = True
+            self._update_store_buttons()
             self._set_status("Renaming Vector Store...")
             try:
-                if self.current_store_id:
-                    await self.rag_usecase.update_vector_store_name(self.current_store_id, new_name.strip())
+                await self.rag_usecase.update_vector_store_name(target_store_id, new_name.strip())
                 await self.refresh_stores()
                 self._set_status("Renamed Vector Store.")
             except Exception as err:
                 self._set_status(f"Error: {err}")
+            finally:
+                self._is_busy = False
+                self._update_store_buttons()
+                self.page.update()
 
         def save_name(_ev: ft.Event[ft.TextButton]) -> None:
             self.page.run_task(do_rename, dlg_modal, name_field.value or "")
 
         def cancel_dlg(_ev: ft.Event[ft.TextButton]) -> None:
-            dlg_modal.open = False
-            self.page.update()
+            self._close_sub_dialog(dlg_modal)
 
         dlg_modal = ft.AlertDialog(
+            modal=True,
             title=ft.Text("名前変更"),
             content=name_field,
             actions=[
@@ -364,13 +412,16 @@ class RAGManagerDialog:
 
     async def _on_create_store(self, _e: ft.Event[ft.Button]) -> None:
         """新規 Vector Store 作成モーダルを表示します。"""
+        if self._is_busy:
+            return
         name_field = ft.TextField(label="Vector Store名", autofocus=True)
 
         async def do_create(modal: ft.AlertDialog, new_name: str) -> None:
-            modal.open = False
-            self.page.update()
-            if not new_name.strip():
+            self._close_sub_dialog(modal)
+            if self._is_busy or not new_name.strip():
                 return
+            self._is_busy = True
+            self._update_store_buttons()
             self._set_status("Creating Vector Store...")
             try:
                 await self.rag_usecase.create_vector_store(new_name.strip())
@@ -378,15 +429,19 @@ class RAGManagerDialog:
                 self._set_status("Created Vector Store.")
             except Exception as err:
                 self._set_status(f"Error: {err}")
+            finally:
+                self._is_busy = False
+                self._update_store_buttons()
+                self.page.update()
 
         def save_name(_ev: ft.Event[ft.TextButton]) -> None:
             self.page.run_task(do_create, dlg_modal, name_field.value or "")
 
         def cancel_dlg(_ev: ft.Event[ft.TextButton]) -> None:
-            dlg_modal.open = False
-            self.page.update()
+            self._close_sub_dialog(dlg_modal)
 
         dlg_modal = ft.AlertDialog(
+            modal=True,
             title=ft.Text("新規作成"),
             content=name_field,
             actions=[
@@ -400,53 +455,65 @@ class RAGManagerDialog:
 
     async def _on_upload_file(self, _e: ft.Event[ft.Button]) -> None:
         """ファイル選択ダイアログを開き、Vector Store へのアップロードを実行します。"""
-        if not self.current_store_id:
+        if self._is_busy or not self.current_store_id:
             return
+        target_store_id = self.current_store_id
 
         async def do_upload(file_path: str) -> None:
+            if self._is_busy:
+                return
+            self._is_busy = True
+            self._update_store_buttons()
             self._set_status("Uploading file...")
             try:
-                if self.current_store_id:
-                    await self.rag_usecase.upload_and_index_file(file_path, self.current_store_id)
+                await self.rag_usecase.upload_and_index_file(file_path, target_store_id)
                 await self.refresh_stores()
                 self._set_status("File uploaded.")
             except Exception as err:
                 self._set_status(f"Error: {err}")
+            finally:
+                self._is_busy = False
+                self._update_store_buttons()
+                self.page.update()
 
         file_picker = ft.FilePicker()
         files = await file_picker.pick_files(allow_multiple=False)
-        if files:
-            for picked in files:
-                if picked.path:
-                    self.page.run_task(do_upload, picked.path)
+        if files and files[0].path:
+            self.page.run_task(do_upload, files[0].path)
 
     async def _on_delete_file(self, _e: ft.Event[ft.Button]) -> None:
         """選択ファイル削除確認モーダルを表示します。"""
-        if not self.current_store_id or not self.selected_file_id:
+        if self._is_busy or not self.current_store_id or not self.selected_file_id:
             return
+        target_store_id = self.current_store_id
+        target_file_id = self.selected_file_id
 
         async def do_delete(modal: ft.AlertDialog) -> None:
-            modal.open = False
-            self.page.update()
+            self._close_sub_dialog(modal)
+            if self._is_busy:
+                return
+            self._is_busy = True
+            self._update_store_buttons()
             self._set_status("Deleting file...")
             try:
-                if self.current_store_id and self.selected_file_id:
-                    await self.rag_usecase.delete_file_from_store_and_storage(
-                        self.current_store_id, self.selected_file_id
-                    )
+                await self.rag_usecase.delete_file_from_store_and_storage(target_store_id, target_file_id)
                 await self.refresh_stores()
                 self._set_status("Deleted file.")
             except Exception as err:
                 self._set_status(f"Error: {err}")
+            finally:
+                self._is_busy = False
+                self._update_store_buttons()
+                self.page.update()
 
         def confirm_del(_ev: ft.Event[ft.TextButton]) -> None:
             self.page.run_task(do_delete, dlg_modal)
 
         def cancel_del(_ev: ft.Event[ft.TextButton]) -> None:
-            dlg_modal.open = False
-            self.page.update()
+            self._close_sub_dialog(dlg_modal)
 
         dlg_modal = ft.AlertDialog(
+            modal=True,
             title=ft.Text("確認"),
             content=ft.Text("本当にこのファイルを削除しますか？"),
             actions=[

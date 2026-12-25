@@ -177,3 +177,38 @@ class TestCostCalculator:
         # cached = 8000 * 0.05/1M = 0.00040
         # output = 1000 * 5.0/1M = 0.00500 -> total = 0.00740
         assert res == "Cost: $0.00740 | In: 10000 (Cache: 8000) | Out: 1000"
+
+
+class TestCalculateMaxOutputTokens:
+    @pytest.mark.parametrize(
+        ("model_name", "expected_tokens"),
+        [
+            # gpt-6.2-sol: 300/160 = $1.875 / $10/1M = 187,500 -> clamped to 128,000
+            ("gpt-6.2-sol", 128_000),
+            # gpt-6.3-astra: 1500/160 = $9.375 / $40/1M = 234,375 -> clamped to 128,000
+            ("gpt-6.3-astra", 128_000),
+            # gpt-6.1-terra: 300/160 = $1.875 / $5/1M = 375,000 -> clamped to 128,000
+            ("gpt-6.1-terra", 128_000),
+            # gpt-6-luna: 300/160 = $1.875 / $0.5/1M = 3,750,000 -> clamped to 128,000
+            ("gpt-6-luna", 128_000),
+            # gpt-5.4-pro: 300/160 = $1.875 / $180/1M = 10,416
+            ("gpt-5.4-pro", 10_416),
+            # unknown model -> MODEL_MAX_OUTPUT_TOKENS fallback
+            ("unknown-model", 128_000),
+        ],
+    )
+    def test_calculate_max_output_tokens_by_model(self, model_name: str, expected_tokens: int) -> None:
+        """モデル別の予算上限（300円 / Astra 1,500円、1ドル160円）とモデル上限(128,000)を検証します。"""
+        from src.core.pricing import calculate_max_output_tokens
+
+        assert calculate_max_output_tokens(model_name) == expected_tokens
+
+    def test_calculate_max_output_tokens_rejects_non_positive_rate(self) -> None:
+        """jpy_per_usd が 0 以下の場合に ValueError となることを検証します。"""
+        from src.core.pricing import calculate_max_output_tokens
+
+        with pytest.raises(ValueError, match="jpy_per_usd must be positive"):
+            calculate_max_output_tokens("gpt-6.2-sol", jpy_per_usd=0.0)
+
+        with pytest.raises(ValueError, match="jpy_per_usd must be positive"):
+            calculate_max_output_tokens("gpt-6.3-astra", jpy_per_usd=-10.0)

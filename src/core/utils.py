@@ -113,6 +113,31 @@ def clean_citation_markers(text: str | None) -> str | None:
     return _CITATION_PATTERN.sub("", text)
 
 
+_JSON_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4})')
+_JSON_ESCAPE_MAP: Final[dict[str, str]] = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+
+
+def _unescape_json_string(value: str) -> str:
+    """JSON文字列のエスケープシーケンスを単一パスでアンエスケープします。"""
+
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(1)
+        if token.startswith("u"):
+            return chr(int(token[1:], 16))
+        return _JSON_ESCAPE_MAP[token]
+
+    return _JSON_ESCAPE_PATTERN.sub(_replace, value)
+
+
 def extract_markdown_content(raw_text: str | None) -> str:
     """JSON形式の構造化出力から markdown_content を抽出し、未完了のストリーミング断片も適切に復元します。
 
@@ -148,13 +173,7 @@ def extract_markdown_content(raw_text: str | None) -> str:
             # ストリーミング途中でエスケープ途中の \ を一時除去
             content_part = content_part[:-1]
 
-        # JSON文字列エスケープシーケンスのアンエスケープ
-        return (
-            content_part.replace(r"\"", '"')
-            .replace(r"\n", "\n")
-            .replace(r"\r", "\r")
-            .replace(r"\t", "\t")
-            .replace(r"\\", "\\")
-        )
+        # JSON文字列エスケープシーケンスの単一パス・アンエスケープ
+        return _unescape_json_string(content_part)
 
     return raw_text

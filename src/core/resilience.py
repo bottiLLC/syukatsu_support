@@ -29,7 +29,7 @@ import structlog
 from tenacity import (
     before_sleep_log,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_random_exponential,
 )
@@ -38,6 +38,35 @@ log = structlog.get_logger(__name__)
 
 T = TypeVar("T")
 
+_NON_RETRYABLE_RATE_LIMIT_MARKERS = (
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_usage_limit_exceeded",
+    "billing_hard_limit_reached",
+)
+
+
+def _is_retryable_exception(exc: BaseException) -> bool:
+    """一時的な障害のみをリトライ対象として判定します。"""
+    if isinstance(exc, openai.RateLimitError):
+        body = getattr(exc, "body", None)
+        code = ""
+        if isinstance(body, dict):
+            err_info = body.get("error")
+            if isinstance(err_info, dict):
+                code = str(err_info.get("code") or "").lower()
+        msg = str(exc).lower()
+        return not any(marker in code or marker in msg for marker in _NON_RETRYABLE_RATE_LIMIT_MARKERS)
+
+    return isinstance(
+        exc,
+        (
+            openai.APIConnectionError,
+            openai.InternalServerError,
+            openai.APITimeoutError,
+        ),
+    )
+
 
 def resilient_api_call() -> Callable[[Callable[..., Coroutine[Any, Any, T]]], Callable[..., Coroutine[Any, Any, T]]]:
     """
@@ -45,16 +74,8 @@ def resilient_api_call() -> Callable[[Callable[..., Coroutine[Any, Any, T]]], Ca
     structlog と統合するデコレータ。
     """
 
-    # We want to catch specific transient errors from OpenAI
-    retry_exceptions = (
-        openai.RateLimitError,
-        openai.APIConnectionError,
-        openai.InternalServerError,
-        openai.APITimeoutError,
-    )
-
     tenacity_retry = retry(
-        retry=retry_if_exception_type(retry_exceptions),
+        retry=retry_if_exception(_is_retryable_exception),
         wait=wait_random_exponential(multiplier=1, max=60),
         stop=stop_after_attempt(5),
         before_sleep=before_sleep_log(log, logging.WARNING),

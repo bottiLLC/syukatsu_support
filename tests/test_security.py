@@ -98,3 +98,38 @@ def test_config_manager_save_and_load(tmp_path: Path, monkeypatch: pytest.Monkey
     assert loaded.view_mode == AppConfigDefaults.DEFAULT_VIEW_MODE
     assert loaded.model == AppConfigDefaults.DEFAULT_MODEL
     assert loaded.reasoning_effort == AppConfigDefaults.DEFAULT_REASONING
+
+
+def test_corrupted_secret_key_regenerates_and_saves_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """破損・空の .secret.key でも自動再生成され、APIキーが保存・復元できることを検証します。"""
+    target_data = tmp_path / "data"
+    target_data.mkdir(parents=True, exist_ok=True)
+    key_file = target_data / ".secret.key"
+    key_file.write_bytes(b"")
+
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", target_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", key_file)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    ConfigManager.save(UserConfig(api_key="sk-proj-recovered-key"))
+    loaded = ConfigManager.load()
+    assert loaded.api_key == "sk-proj-recovered-key"
+
+
+def test_config_manager_load_preserves_api_key_on_validation_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """他フィールドのバリデーションエラー時でも復号済み/環境変数の API キーを保持することを検証します。"""
+    target_data = tmp_path / "data"
+    target_data.mkdir(parents=True, exist_ok=True)
+    config_file = target_data / "config.json"
+    config_file.write_text('{"analysis_method": "INVALID_ENUM"}', encoding="utf-8")
+
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", config_file)
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-env-preserved")
+
+    loaded = ConfigManager.load()
+    assert loaded.api_key == "sk-proj-env-preserved"

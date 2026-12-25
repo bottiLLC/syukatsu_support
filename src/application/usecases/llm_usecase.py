@@ -6,12 +6,20 @@ OpenAI API client を利用してストリーミング分析の実行制御お�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncGenerator
 
 import structlog
 
 from src.infrastructure.openai_client import OpenAIClient
-from src.models import ResponseRequestPayload, StreamError, StreamResult, StreamTextDelta
+from src.models import (
+    ResponseRequestPayload,
+    RetrievedResponse,
+    StreamError,
+    StreamResponseCreated,
+    StreamResult,
+    StreamStatusNotice,
+)
 
 log = structlog.get_logger()
 
@@ -37,18 +45,51 @@ class LLMUseCase:
             cancel_event: ユーザーによる処理中断検知用イベント
 
         Yields:
-            StreamResult: テキスト差分またはエラーイベント
+            StreamResult: テキスト差分・状態通知・エラーイベント
         """
+        active_response_id: str | None = None
         try:
             start_msg = f"\n[AI ({payload.model})] analyzing...\n（数分から10分程度の時間を要する場合があります。）\n\n"
-            yield StreamTextDelta(delta=start_msg)
+            yield StreamStatusNotice(message=start_msg)
 
             stream = self.client.stream_analysis(payload)
-            async for event in stream:
-                if cancel_event and cancel_event.is_set():
-                    break
-                yield event
+            async with contextlib.aclosing(stream):
+                async for event in stream:
+                    if isinstance(event, StreamResponseCreated):
+                        active_response_id = event.response_id
+                    if cancel_event and cancel_event.is_set():
+                        break
+                    yield event
 
         except Exception as e:
             log.exception("LLM stream failed", error=str(e))
             yield StreamError(message=str(e))
+        finally:
+            if cancel_event and cancel_event.is_set() and active_response_id:
+                await self.client.cancel_response(active_response_id)
+
+    async def retrieve_response(self, response_id: str) -> RetrievedResponse:
+        """サーバー保存済みのレスポンスを無課金で再取得します。"""
+        return await self.client.retrieve_response(response_id)
+
+    async def resume_response_stream(
+        self,
+        response_id: str,
+        *,
+        starting_after: int | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncGenerator[StreamResult]:
+        """既存のバックグラウンドレスポンスストリームを無課金で再開します。"""
+        try:
+            stream = self.client.resume_response_stream(response_id, starting_after=starting_after)
+            async with contextlib.aclosing(stream):
+                async for event in stream:
+                    if cancel_event and cancel_event.is_set():
+                        break
+                    yield event
+        except Exception as e:
+            log.exception("LLM resume stream failed", error=str(e))
+            yield StreamError(message=str(e))
+        finally:
+            if cancel_event and cancel_event.is_set():
+                await self.client.cancel_response(response_id)

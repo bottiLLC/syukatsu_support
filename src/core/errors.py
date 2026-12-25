@@ -55,12 +55,13 @@ def translate_api_error(e: Exception) -> str:
     lower_err = err_str.lower()
     code_str = (error_code or "").lower()
 
-    # 1. アプリの多重起動によるロック / ファイル権限エラー
-    if (
+    # 1. アプリの多重起動によるロック / ファイル権限エラー (OpenAI APIError は除外)
+    if not isinstance(e, openai.APIError) and (
         isinstance(e, PermissionError)
         or "winerror 32" in lower_err
         or "permission denied" in lower_err
-        or "locked" in lower_err
+        or "file is locked" in lower_err
+        or "being used by another process" in lower_err
     ):
         return (
             "【アプリの多重起動エラー】 (App Lock Error)\n"
@@ -80,12 +81,11 @@ def translate_api_error(e: Exception) -> str:
             "■ 対応方法: サーバー混雑が緩和するまで数十秒〜数分お待ちいただき、再度お試しください。"
         )
 
-    # 3. APIキー形式エラー (UnicodeEncodeError / 全角文字混入など)
-    if (
+    # 3. APIキー形式エラー (UnicodeEncodeError / 全角文字混入など、OpenAI APIError は除外)
+    if not isinstance(e, openai.APIError) and (
         isinstance(e, (UnicodeEncodeError, UnicodeError))
-        or "ascii" in lower_err
         or "ordinal not in range" in lower_err
-        or "codec" in lower_err
+        or ("ascii" in lower_err and "codec" in lower_err)
     ):
         return (
             "【APIキー文字エラー】 (Invalid Key Format)\n"
@@ -165,7 +165,14 @@ def translate_api_error(e: Exception) -> str:
         )
 
     # 9. 利用枠・利用上限・レートリミット (RateLimitError: 429)
-    if isinstance(e, openai.RateLimitError) or status_code == 429 or "ratelimiterror" in lower_err:
+    if (
+        isinstance(e, openai.RateLimitError)
+        or status_code == 429
+        or "ratelimiterror" in lower_err
+        or "rate_limit_exceeded" in code_str
+        or "insufficient_quota" in code_str
+        or "credit_balance_exhausted" in code_str
+    ):
         # クレジット残高不足
         if (
             "insufficient_quota" in code_str

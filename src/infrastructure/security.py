@@ -76,7 +76,11 @@ class SecurityManager:
         ensure_storage_initialized()
         if KEY_FILE.exists():
             try:
-                return KEY_FILE.read_bytes()
+                existing_key = KEY_FILE.read_bytes()
+                Fernet(existing_key)
+                return existing_key
+            except ValueError as e:
+                log.warning("暗号化キーが破損または空のため再生成します", error=str(e), path=str(KEY_FILE))
             except OSError as e:
                 log.error("キーファイルの読み込みに失敗しました", error=str(e), path=str(KEY_FILE))
                 raise
@@ -84,9 +88,11 @@ class SecurityManager:
         log.info("新しい暗号化キーを生成しています。")
         key = Fernet.generate_key()
         try:
-            KEY_FILE.write_bytes(key)
+            tmp_key = KEY_FILE.with_suffix(KEY_FILE.suffix + ".tmp")
+            tmp_key.write_bytes(key)
             if os.name == "posix":
-                KEY_FILE.chmod(0o600)
+                tmp_key.chmod(0o600)
+            os.replace(tmp_key, KEY_FILE)
         except OSError as e:
             log.critical("暗号化キーの保存に失敗しました", error=str(e), path=str(KEY_FILE))
             raise
@@ -160,6 +166,12 @@ class ConfigManager:
             return UserConfig(**config_data)
         except ValidationError as e:
             log.error("設定のバリデーションに失敗しました", error=str(e))
+            preserved_key = config_data.get("api_key")
+            if isinstance(preserved_key, str) and preserved_key:
+                try:
+                    return UserConfig(api_key=preserved_key)
+                except ValidationError:
+                    return UserConfig()
             return UserConfig()
 
     @staticmethod
@@ -170,11 +182,14 @@ class ConfigManager:
             data = config.model_dump(exclude={"api_key"})
             if config.api_key:
                 encrypted = SecurityManager.encrypt(config.api_key)
-                if encrypted:
-                    data["encrypted_api_key"] = encrypted
+                if not encrypted:
+                    raise RuntimeError("APIキーの暗号化に失敗しました")
+                data["encrypted_api_key"] = encrypted
 
-            with CONFIG_FILE.open("w", encoding="utf-8") as f:
+            tmp_config = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
+            with tmp_config.open("w", encoding="utf-8") as f:
                 json.dump(data, f, indent=4)
+            os.replace(tmp_config, CONFIG_FILE)
 
             log.info("設定が正常に保存されました。", path=str(CONFIG_FILE))
         except OSError as e:

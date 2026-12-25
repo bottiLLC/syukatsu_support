@@ -127,6 +127,8 @@ class SyukatsuSupportApp:
             on_open_rag_manager=self._on_open_rag_manager,
             on_prompt_mode_select=self._on_prompt_mode_select,
             on_clear_context=self._on_clear_context,
+            on_reasoning_change=self._on_dropdown_sync,
+            on_vs_change=self._on_dropdown_sync,
         )
         self.advanced_panel = adv.panel
         self.api_key_field = adv.api_key_field
@@ -156,6 +158,7 @@ class SyukatsuSupportApp:
             on_submit_text=self._on_submit_text,
             on_submit_button=self._on_submit_button,
             on_stop_generation=self._on_stop_generation,
+            on_reload_response=self._on_reload_response,
             on_save_log=self._on_save_log,
         )
         self.right_column = right.column
@@ -164,9 +167,13 @@ class SyukatsuSupportApp:
         self.input_field = right.input_field
         self.send_btn = right.send_btn
         self.stop_btn = right.stop_btn
+        self.reload_btn = right.reload_btn
         self.save_btn = right.save_btn
         self.advanced_input_row = right.advanced_input_row
         self.simple_actions_row = right.simple_actions_row
+        self.simple_stop_btn = right.simple_stop_btn
+        self.simple_reload_btn = right.simple_reload_btn
+        self.simple_save_btn = right.simple_save_btn
 
         main_row = ft.Row(
             [self.left_panel_container, ft.VerticalDivider(width=1), self.right_column],
@@ -200,6 +207,7 @@ class SyukatsuSupportApp:
         file_picker = ft.FilePicker()
         files = await file_picker.pick_files(
             dialog_title="有価証券報告書 (PDF) を選択",
+            file_type=ft.FilePickerFileType.CUSTOM,
             allowed_extensions=["pdf"],
             allow_multiple=False,
         )
@@ -301,7 +309,38 @@ class SyukatsuSupportApp:
 
         self.send_btn.disabled = is_proc
         self.stop_btn.disabled = not is_proc
+        self.simple_stop_btn.disabled = not is_proc
+        has_resp_id = bool(self.state.config.last_response_id and self.state.config.last_response_id != "None")
+        self.reload_btn.disabled = is_proc or not has_resp_id
+        self.simple_reload_btn.disabled = is_proc or not has_resp_id
         self.input_field.disabled = is_proc
+
+        self.clear_btn.disabled = is_proc
+        self.api_key_btn.disabled = is_proc
+        self.rag_btn.disabled = is_proc
+        self.simple_pick_pdf_btn.disabled = is_proc
+        self.simple_clear_pdf_btn.disabled = is_proc
+        self.adv_pick_pdf_btn.disabled = is_proc
+        self.adv_clear_pdf_btn.disabled = is_proc
+        self.model_combo.disabled = is_proc
+        self.reasoning_combo.disabled = is_proc
+        self.vs_combo.disabled = is_proc
+        self.method_radio.disabled = is_proc
+        self.use_file_search_cb.disabled = is_proc
+        self.mode_combo.disabled = is_proc
+
+        self.model_combo.value = self.state.config.model
+        reasoning_opts = (
+            ["max", "xhigh", "high", "medium", "low", "none"]
+            if supports_reasoning_none(self.state.config.model)
+            else ["max", "xhigh", "high", "medium", "low"]
+        )
+        self.reasoning_combo.options = [ft.dropdown.Option(o) for o in reasoning_opts]
+        self.reasoning_combo.value = (
+            self.state.config.reasoning_effort
+            if self.state.config.reasoning_effort in reasoning_opts
+            else AppConfigDefaults.DEFAULT_REASONING
+        )
 
         self.method_radio.value = self.state.config.analysis_method
         self.use_file_search_cb.value = self.state.config.use_file_search
@@ -310,6 +349,13 @@ class SyukatsuSupportApp:
         self.cost_text.value = self.state.cost_info
         self.response_id_text.value = f"前回レスポンスID: {self.state.config.last_response_id or 'None'}"
         self.page.update()
+
+    def _render_ai_markdown(self, raw_text: str) -> str:
+        """AI出力文字列から Markdown 本文を抽出し、思考タグ・内部引用マーカーを除去します。"""
+        raw_content = extract_markdown_content(raw_text)
+        final_report = re.sub(r"<thought>.*?</thought>", "", raw_content, flags=re.DOTALL)
+        final_report = re.sub(r"<thought>.*", "", final_report, flags=re.DOTALL).strip()
+        return clean_citation_markers(final_report) or ""
 
     async def _append_log(self, text: str, tag: str) -> None:
         """ログビューにメッセージまたはストリーミングテキストを追加します。"""
@@ -338,11 +384,21 @@ class SyukatsuSupportApp:
             else:
                 self.current_ai_text += text
 
-            raw_content = extract_markdown_content(self.current_ai_text)
-            final_report = re.sub(r"<thought>.*?</thought>", "", raw_content, flags=re.DOTALL)
-            final_report = re.sub(r"<thought>.*", "", final_report, flags=re.DOTALL).strip()
-            final_report = clean_citation_markers(final_report) or ""
-            self.current_ai_message.value = final_report
+            self.current_ai_message.value = self._render_ai_markdown(self.current_ai_text)
+        elif tag == "ai_replace":
+            self.current_ai_text = text
+            if not self.current_ai_message:
+                ai_msg = ft.Markdown(
+                    value="",
+                    selectable=True,
+                    extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
+                    md_style_sheet=create_ai_markdown_style(),
+                )
+                self.current_ai_message = ai_msg
+                self.chat_list.controls.append(ai_msg)
+            self.current_ai_message.value = self._render_ai_markdown(self.current_ai_text)
+        elif tag == "status":
+            self.chat_list.controls.append(ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True))
         elif tag == "error":
             self.chat_list.controls.append(ft.Text(text, color=ft.Colors.RED, selectable=True))
             self.current_ai_message = None
@@ -373,10 +429,17 @@ class SyukatsuSupportApp:
         async def save_error() -> None:
             file_picker = ft.FilePicker()
             timestamp = datetime.now(UTC).astimezone().strftime("%Y%m%d_%H%M")
-            path = await file_picker.save_file(file_name=f"{timestamp}_error_log.txt", allowed_extensions=["txt"])
+            path = await file_picker.save_file(
+                file_name=f"{timestamp}_error_log.txt",
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["txt"],
+            )
             if path:
-                save_error_log_file(title, msg, Path(path))
-                await self._show_info("保存完了", f"エラーログを保存しました:\n{path}")
+                try:
+                    save_error_log_file(title, msg, Path(path))
+                    await self._show_info("保存完了", f"エラーログを保存しました:\n{path}")
+                except OSError as ex:
+                    await self._show_error("保存エラー", f"エラーログの保存に失敗しました:\n{ex}")
 
         open_info_or_error_dialog(
             self.page,
@@ -391,17 +454,26 @@ class SyukatsuSupportApp:
         self.vs_combo.options = [ft.dropdown.Option(val) for val in values]
         current = self.state.config.current_vector_store_id
 
-        found = False
+        current_id: str | None = None
         if current:
+            match = re.search(r"\((vs_[^)]+)\)", current)
+            current_id = match.group(1) if match else current
+
+        found = False
+        if current_id:
             for val in values:
-                if current in val:
+                if current_id in val:
                     self.vs_combo.value = val
                     found = True
                     break
-        if not found and values:
+        if not found:
             self.vs_combo.value = None
 
         self.page.update()
+
+    async def _on_dropdown_sync(self, _e: ft.Event[ft.Dropdown]) -> None:
+        """ドロップダウン変更時に設定を State へ同期・保存します。"""
+        await self._sync_to_state()
 
     async def _on_model_change(self, _e: ft.Event[ft.Dropdown]) -> None:
         """モデル変更イベントを処理し、推論強度選択肢の動的切替および高額モデル選択時の警告を行います。"""
@@ -422,6 +494,9 @@ class SyukatsuSupportApp:
 
         if selected_model in HIGH_COST_MODELS:
 
+            def confirm_change() -> None:
+                self.page.run_task(self._sync_to_state)
+
             def cancel_change() -> None:
                 self.model_combo.value = AppConfigDefaults.DEFAULT_MODEL
                 self.reasoning_combo.options = [
@@ -433,7 +508,14 @@ class SyukatsuSupportApp:
                 self.state.config.model = AppConfigDefaults.DEFAULT_MODEL
                 self.state.save_config()
 
-            open_high_cost_model_dialog(self.page, selected_model, on_cancel=cancel_change)
+            open_high_cost_model_dialog(
+                self.page,
+                selected_model,
+                on_cancel=cancel_change,
+                on_confirm=confirm_change,
+            )
+            self.page.update()
+            return
 
         await self._sync_to_state()
         self.page.update()
@@ -491,6 +573,7 @@ class SyukatsuSupportApp:
             path = await file_picker.save_file(
                 dialog_title=f"レポートの保存先を選択 ({file_type.upper()})",
                 file_name=build_report_filename(file_type),
+                file_type=ft.FilePickerFileType.CUSTOM,
                 allowed_extensions=[file_type],
             )
             if not path:
@@ -530,6 +613,10 @@ class SyukatsuSupportApp:
     async def _on_stop_generation(self, _e: ft.Event[ft.Button]) -> None:
         """停止ボタン押下イベントを処理します。"""
         await self.state.cancel_generation()
+
+    async def _on_reload_response(self, _e: ft.Event[ft.Button]) -> None:
+        """再読み込みボタン押下イベントを処理し、追加課金なしで直前回答を取得・再開します。"""
+        self.page.run_task(self.state.reload_last_response)
 
     async def _on_open_rag_manager(self, _e: ft.Event[ft.Button]) -> None:
         """ナレッジベース管理画面ダイアログを開きます。"""

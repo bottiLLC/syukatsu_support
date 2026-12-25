@@ -75,7 +75,7 @@ class AppConfigDefaults:
     DEFAULT_MODEL: str = "gpt-6.2-sol"
     DEFAULT_REASONING: ReasoningEffort = "high"
     DEFAULT_VIEW_MODE: ViewMode = ViewMode.SIMPLE
-    DEFAULT_MAX_OUTPUT_TOKENS: int = 200_000
+    DEFAULT_MAX_OUTPUT_TOKENS: int = 128_000
 
 
 # --- Application Configuration Models ---
@@ -103,6 +103,10 @@ class UserConfig(BaseModel):
     last_response_id: str | None = Field(
         default=None,
         description="コンテキストの継続性を保つための最後のレスポンスID。",
+    )
+    last_response_model: str | None = Field(
+        default=None,
+        description="最後のレスポンス生成に使用したモデルID（再読み込み時のコスト計算用）。",
     )
 
     # Input File & Analysis Method Configuration
@@ -232,11 +236,12 @@ class ResponseRequestPayload(BaseModel):
     previous_response_id: str | None = None
     prompt_cache_key: str | None = None
     prompt_cache_options: PromptCacheOptions | None = None
+    background: bool = True
     stream: bool = True
     text: ResponseTextConfig | None = Field(default_factory=ResponseTextConfig)
     max_output_tokens: int | None = Field(
         default=AppConfigDefaults.DEFAULT_MAX_OUTPUT_TOKENS,
-        description="最大出力トークン数（1回あたり約300円＝$2.00換算: 200,000トークン上限）。",
+        description="最大出力トークン数（モデル上限128,000 / GPT-6.2 Sol 300円・Astra 1,500円上限、1ドル160円換算）。",
     )
 
     @field_validator("input", mode="before")
@@ -300,4 +305,32 @@ class StreamError(BaseModel):
     message: str
 
 
-StreamResult = StreamTextDelta | StreamResponseCreated | StreamUsage | StreamError
+class StreamStatusNotice(BaseModel):
+    """ストリーム状態通知イベントスキーマ（UI本文には混入させない案内・復旧メッセージ）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    message: str
+
+
+class StreamIncomplete(BaseModel):
+    """出力途中終了イベントスキーマ（response.incomplete）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = None
+
+
+class RetrievedResponse(BaseModel):
+    """responses.retrieve により再取得したレスポンスのスキーマ。"""
+
+    model_config = ConfigDict(extra="forbid")
+    response_id: str
+    status: str
+    output_text: str = ""
+    usage: StreamUsage | None = None
+    incomplete_reason: str | None = None
+    error_message: str | None = None
+
+
+StreamResult = (
+    StreamTextDelta | StreamResponseCreated | StreamUsage | StreamError | StreamStatusNotice | StreamIncomplete
+)

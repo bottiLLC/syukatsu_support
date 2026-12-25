@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import Any, Final
 
 import structlog
 
@@ -66,13 +66,16 @@ class PromptManager:
         if self.filepath.exists():
             try:
                 with self.filepath.open("r", encoding="utf-8") as f:
-                    raw_prompts: dict[str, str] = json.load(f)
-                migrated: dict[str, str] = {}
-                for k, v in raw_prompts.items():
-                    norm_k = LEGACY_MODE_MAPPING.get(k, k)
-                    migrated[norm_k] = v
-                self._prompts = migrated
-                return
+                    raw_prompts: Any = json.load(f)
+                if not isinstance(raw_prompts, dict):
+                    log.error("Prompt JSON root must be an object", path=str(self.filepath))
+                else:
+                    migrated: dict[str, str] = {}
+                    for k, v in raw_prompts.items():
+                        norm_k = LEGACY_MODE_MAPPING.get(str(k), str(k))
+                        migrated[norm_k] = str(v)
+                    self._prompts = migrated
+                    return
             except (OSError, json.JSONDecodeError) as e:
                 log.error("Failed to read prompt JSON", error=str(e), path=str(self.filepath))
         else:

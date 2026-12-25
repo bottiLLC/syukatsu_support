@@ -85,9 +85,13 @@ class RightPanelWidgets:
     input_field: ft.TextField
     send_btn: ft.Button
     stop_btn: ft.Button
+    reload_btn: ft.Button
     save_btn: ft.Button
     advanced_input_row: ft.Row
     simple_actions_row: ft.Row
+    simple_stop_btn: ft.Button
+    simple_reload_btn: ft.Button
+    simple_save_btn: ft.Button
 
 
 def create_ai_markdown_style() -> ft.MarkdownStyleSheet:
@@ -362,6 +366,8 @@ def build_advanced_panel(
     on_open_rag_manager: Callable[[ft.Event[ft.Button]], Awaitable[None]],
     on_prompt_mode_select: Callable[[ft.Event[ft.Dropdown]], Awaitable[None]],
     on_clear_context: Callable[[ft.Event[ft.Button]], Awaitable[None]],
+    on_reasoning_change: Callable[[ft.Event[ft.Dropdown]], Awaitable[None]] | None = None,
+    on_vs_change: Callable[[ft.Event[ft.Dropdown]], Awaitable[None]] | None = None,
 ) -> AdvancedPanelWidgets:
     """詳細モード: 自由プロンプト入力、モデル・推論強度・RAG/直接分析パネルを構築します。"""
     api_key_field = ft.TextField(
@@ -427,6 +433,7 @@ def build_advanced_panel(
         value=state.config.reasoning_effort,
         expand=True,
         dense=True,
+        on_select=on_reasoning_change,
     )
 
     vs_combo = ft.Dropdown(
@@ -435,6 +442,7 @@ def build_advanced_panel(
         value=state.config.current_vector_store_id,
         dense=True,
         width=390,
+        on_select=on_vs_change,
     )
     use_file_search_cb = ft.Checkbox(
         label="File Search (RAG) ツールを使用",
@@ -521,6 +529,7 @@ def build_right_panel(
     on_submit_text: Callable[[ft.Event[ft.TextField]], Awaitable[None]],
     on_submit_button: Callable[[ft.Event[ft.Button]], Awaitable[None]],
     on_stop_generation: Callable[[ft.Event[ft.Button]], Awaitable[None]],
+    on_reload_response: Callable[[ft.Event[ft.Button]], Awaitable[None]],
     on_save_log: Callable[[ft.Event[ft.Button]], Awaitable[None]],
 ) -> RightPanelWidgets:
     """右パネル: レポート出力、ストリーミング、自由入力および保存・停止ボタン群を構築します。"""
@@ -551,12 +560,28 @@ def build_right_panel(
     )
     send_btn = ft.Button("送信 🚀", on_click=on_submit_button)
     stop_btn = ft.Button("停止 ⏹️", on_click=on_stop_generation, disabled=True)
+    has_resp_id = bool(state.config.last_response_id and state.config.last_response_id != "None")
+    reload_btn = ft.Button(
+        "再読み込み 🔄",
+        tooltip="サーバー保存済みの直前回答を追加課金なしで再取得・再開します",
+        on_click=on_reload_response,
+        disabled=not has_resp_id,
+    )
     save_btn = ft.Button("レポート保存 💾", on_click=on_save_log)
+
+    simple_stop_btn = ft.Button("停止 ⏹️", on_click=on_stop_generation, disabled=True)
+    simple_reload_btn = ft.Button(
+        "再読み込み 🔄",
+        tooltip="サーバー保存済みの直前回答を追加課金なしで再取得・再開します",
+        on_click=on_reload_response,
+        disabled=not has_resp_id,
+    )
+    simple_save_btn = ft.Button("レポート保存 💾", on_click=on_save_log)
 
     advanced_input_row = ft.Row(
         [
             input_field,
-            ft.Column([send_btn, stop_btn, save_btn], alignment=ft.MainAxisAlignment.START),
+            ft.Column([send_btn, stop_btn, reload_btn, save_btn], alignment=ft.MainAxisAlignment.START),
         ],
         visible=state.config.view_mode == ViewMode.ADVANCED,
     )
@@ -564,8 +589,9 @@ def build_right_panel(
         [
             ft.Text("※分析結果は下記ボタンから Word / テキストとして保存できます。", size=12, color=ft.Colors.GREY_700),
             ft.Container(expand=True),
-            stop_btn,
-            save_btn,
+            simple_stop_btn,
+            simple_reload_btn,
+            simple_save_btn,
         ],
         visible=state.config.view_mode == ViewMode.SIMPLE,
         alignment=ft.MainAxisAlignment.END,
@@ -596,7 +622,11 @@ def build_right_panel(
         input_field=input_field,
         send_btn=send_btn,
         stop_btn=stop_btn,
+        reload_btn=reload_btn,
         save_btn=save_btn,
         advanced_input_row=advanced_input_row,
         simple_actions_row=simple_actions_row,
+        simple_stop_btn=simple_stop_btn,
+        simple_reload_btn=simple_reload_btn,
+        simple_save_btn=simple_save_btn,
     )

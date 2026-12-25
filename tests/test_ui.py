@@ -299,11 +299,12 @@ async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
     assert "gpt-6.1-terra" in dlg.content.value
 
     cancel_btn = next(a for a in dlg.actions if isinstance(a, ft.TextButton) and a.content == "いいえ")
-    assert cancel_btn.on_click is not None
-    cancel_btn.on_click(MagicMock())
+    assert callable(cancel_btn.on_click)
+    cancel_btn.on_click(MagicMock())  # type: ignore[call-arg]
     assert app.model_combo.value == "gpt-6.2-sol"
     assert state.config.model == "gpt-6.2-sol"
     assert dlg.open is False
+    assert dlg not in page.overlay
 
 
 @pytest.mark.asyncio
@@ -327,4 +328,120 @@ async def test_simple_mode_preset_keeps_gpt_6_2_sol(
     monkeypatch.setattr(state, "handle_submit", AsyncMock())
     await state.handle_preset_submit(MODE_FINANCIAL)
 
+    assert state.config.model == "gpt-6.2-sol"
+
+
+@pytest.mark.asyncio
+async def test_ui_reload_button_state_and_log_tags() -> None:
+    """再読み込みボタンの活性状態同期および status / ai / ai_replace ログタグの動作を検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.last_response_id = None
+    app = SyukatsuSupportApp(page, state)
+
+    await app._sync_from_state()
+    assert app.reload_btn.disabled is True
+
+    state.config.last_response_id = "resp_reload_ok"
+    state.is_processing = False
+    await app._sync_from_state()
+    assert app.reload_btn.disabled is False
+
+    state.is_processing = True
+    await app._sync_from_state()
+    assert app.reload_btn.disabled is True
+
+    await app._append_log("開始中...", "status")
+    assert app.current_ai_message is None
+    await app._append_log('{"markdown_content": "# 途中', "ai")
+    assert app.current_ai_message is not None
+    assert app.current_ai_message.value == "# 途中"
+    # status ログを差し込んでも current_ai_message がリセットされないこと
+    await app._append_log("再接続中...", "status")
+    assert app.current_ai_message is not None
+    await app._append_log('"}', "ai")
+    assert app.current_ai_message.value == "# 途中"
+    await app._append_log('{"markdown_content": "# 復元済み全文"}', "ai_replace")
+    assert app.current_ai_message.value == "# 復元済み全文"
+
+
+@pytest.mark.asyncio
+async def test_ui_separate_right_panel_buttons_and_clear_disabled_during_processing() -> None:
+    """かんたん/詳細モードで別ボタンインスタンスを使用し、生成中はコンテキスト消去等が無効化されることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.last_response_id = None
+    app = SyukatsuSupportApp(page, state)
+
+    assert app.stop_btn is not app.simple_stop_btn
+    assert app.reload_btn is not app.simple_reload_btn
+    assert app.save_btn is not app.simple_save_btn
+
+    state.is_processing = True
+    await app._sync_from_state()
+    assert app.stop_btn.disabled is False
+    assert app.simple_stop_btn.disabled is False
+    assert app.clear_btn.disabled is True
+    assert app.api_key_btn.disabled is True
+    assert app.rag_btn.disabled is True
+
+    state.is_processing = False
+    state.config.last_response_id = "resp_sync_1"
+    await app._sync_from_state()
+    assert app.stop_btn.disabled is True
+    assert app.simple_stop_btn.disabled is True
+    assert app.reload_btn.disabled is False
+    assert app.simple_reload_btn.disabled is False
+    assert app.clear_btn.disabled is False
+
+
+@pytest.mark.asyncio
+async def test_ui_pick_pdf_uses_custom_file_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PDF選択のFilePickerが file_type=CUSTOM と allowed_extensions=['pdf'] を渡すことを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    captured_kwargs: dict[str, object] = {}
+
+    async def fake_pick_files(**kwargs: object) -> list[object]:
+        captured_kwargs.update(kwargs)
+        return []
+
+    fake_picker = MagicMock()
+    fake_picker.pick_files = fake_pick_files
+    monkeypatch.setattr(ft, "FilePicker", lambda: fake_picker)
+
+    await app._on_pick_pdf(MagicMock())
+    assert captured_kwargs["file_type"] == ft.FilePickerFileType.CUSTOM
+    assert captured_kwargs["allowed_extensions"] == ["pdf"]
+
+
+@pytest.mark.asyncio
+async def test_high_cost_model_dialog_is_modal_and_waits_for_confirmation() -> None:
+    """高額モデル確認ダイアログがモーダルであり、確認前に設定が保存されないことを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.model = "gpt-6.2-sol"
+    app = SyukatsuSupportApp(page, state)
+
+    app.model_combo.value = "gpt-6.3-astra"
+    await app._on_model_change(MagicMock())
+
+    assert len(page.overlay) == 1
+    dlg = page.overlay[0]
+    assert isinstance(dlg, ft.AlertDialog)
+    assert dlg.modal is True
     assert state.config.model == "gpt-6.2-sol"

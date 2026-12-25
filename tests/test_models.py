@@ -180,17 +180,19 @@ def test_input_file_content_serialization() -> None:
 
 
 def test_max_output_tokens_default_and_serialization() -> None:
-    """ResponseRequestPayload の max_output_tokens デフォルト値（約300円換算: 200,000）およびシリアライズを検証します。"""
+    """ResponseRequestPayload の max_output_tokens デフォルト値（モデル上限: 128,000）およびシリアライズを検証します。"""
     payload = ResponseRequestPayload(
         model="gpt-6.2-sol",
         input="トークン数制限テスト",
     )
     assert payload.max_output_tokens == AppConfigDefaults.DEFAULT_MAX_OUTPUT_TOKENS
-    assert payload.max_output_tokens == 200_000
+    assert payload.max_output_tokens == 128_000
+    assert payload.background is True
 
     dumped = payload.model_dump(exclude_none=True, by_alias=True)
     assert "max_output_tokens" in dumped
-    assert dumped["max_output_tokens"] == 200_000
+    assert dumped["max_output_tokens"] == 128_000
+    assert dumped["background"] is True
 
 
 def test_developer_role_message_serialization() -> None:
@@ -279,3 +281,31 @@ def test_response_request_payload_prompt_cache_fields() -> None:
     dumped = payload.model_dump(exclude_none=True, by_alias=True)
     assert dumped["prompt_cache_key"] == "syukatsu:pdf:file-1"
     assert dumped["prompt_cache_options"] == {"mode": "implicit", "ttl": "30m"}
+
+
+def test_stream_status_incomplete_and_retrieved_models() -> None:
+    """新設された StreamStatusNotice, StreamIncomplete, RetrievedResponse および UserConfig.last_response_model を検証します。"""
+    from src.models import RetrievedResponse, StreamIncomplete, StreamStatusNotice
+
+    cfg = UserConfig()
+    assert cfg.last_response_model is None
+
+    notice = StreamStatusNotice(message="reconnecting")
+    assert notice.message == "reconnecting"
+
+    incomplete = StreamIncomplete(reason="max_output_tokens")
+    assert incomplete.reason == "max_output_tokens"
+
+    retrieved = RetrievedResponse(
+        response_id="resp_123",
+        status="completed",
+        output_text='{"markdown_content": "# 完了"}',
+        usage=StreamUsage(input_tokens=100, output_tokens=50),
+    )
+    assert retrieved.response_id == "resp_123"
+    assert retrieved.status == "completed"
+    assert retrieved.incomplete_reason is None
+    assert retrieved.error_message is None
+
+    with pytest.raises(ValidationError):
+        StreamStatusNotice(message="ok", extra="nope")  # type: ignore[call-arg]

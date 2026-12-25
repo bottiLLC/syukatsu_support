@@ -49,6 +49,11 @@ class ModelPricing:
 CACHE_WRITE_30M_MULTIPLIER: Final[float] = 1.25
 CACHE_WRITE_12H_MULTIPLIER: Final[float] = 2.5
 
+JPY_PER_USD: Final[float] = 160.0
+DEFAULT_BUDGET_JPY: Final[float] = 300.0
+ASTRA_BUDGET_JPY: Final[float] = 1_500.0
+MODEL_MAX_OUTPUT_TOKENS: Final[int] = 128_000
+
 # 'Standard' ティアに基づく料金テーブル（不変マッピング）
 PRICING_TABLE: Final[MappingProxyType[str, ModelPricing]] = MappingProxyType(
     {
@@ -68,6 +73,19 @@ PRICING_TABLE: Final[MappingProxyType[str, ModelPricing]] = MappingProxyType(
         "gpt-5.4": ModelPricing(input_price=2.50, output_price=15.00, cached_input_price=0.25),
     }
 )
+
+
+def calculate_max_output_tokens(model_name: str, *, jpy_per_usd: float = JPY_PER_USD) -> int:
+    """モデル単価・予算上限（通常300円 / Astra 1,500円、1ドル160円換算）とモデル上限(128,000)から max_output_tokens を算出します。"""
+    if jpy_per_usd <= 0:
+        raise ValueError("jpy_per_usd must be positive")
+    budget_jpy = ASTRA_BUDGET_JPY if "astra" in model_name.lower() else DEFAULT_BUDGET_JPY
+    pricing = PRICING_TABLE.get(model_name)
+    if pricing is None or pricing.output_price <= 0:
+        return MODEL_MAX_OUTPUT_TOKENS
+    budget_usd = budget_jpy / jpy_per_usd
+    budget_tokens = int((budget_usd / pricing.output_price) * 1_000_000)
+    return max(1, min(MODEL_MAX_OUTPUT_TOKENS, budget_tokens))
 
 
 class CostCalculator:

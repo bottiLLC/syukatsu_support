@@ -207,7 +207,8 @@ async def test_handle_submit_multiturn_developer_and_pdf_dedup(tmp_path: Path) -
     assert state.config.last_response_id is None
     assert state._last_sent_developer_prompt is None
     assert state._sent_file_ids == set()
-    assert state._uploaded_file_cache == {str(pdf_file): "file-abc"}
+    pdf_stat = pdf_file.stat()
+    assert state._uploaded_file_cache == {(str(pdf_file.resolve()), pdf_stat.st_mtime_ns, pdf_stat.st_size): "file-abc"}
 
     # Turn 3 (クリア後の新規セッション)
     await state.handle_submit("3回目の質問", "システム指示A", show_user_prompt=False)
@@ -268,3 +269,199 @@ def test_cross_mode_prefix_identical_for_same_pdf() -> None:
     assert isinstance(bp, InputTextContent)
     assert bp.prompt_cache_breakpoint == PromptCacheBreakpoint(mode="explicit")
     assert msgs_financial[2].model_dump() != msgs_hr[2].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_handle_submit_uses_background_and_persists_response_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """handle_submit が background=True と上限 128,000 を設定し、response.created 時に設定を保存することを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.model = "gpt-6.2-sol"
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.config.active_pdf_path = None
+    state.client = MagicMock()
+
+    save_calls = 0
+
+    def fake_save() -> None:
+        nonlocal save_calls
+        save_calls += 1
+
+    monkeypatch.setattr(state, "save_config", fake_save)
+
+    captured: list[ResponseRequestPayload] = []
+
+    async def fake_stream(payload: ResponseRequestPayload, cancel_event: object) -> AsyncGenerator[StreamResult]:
+        captured.append(payload)
+        yield StreamResponseCreated(response_id="resp_persist_1")
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = fake_stream
+    state.llm_usecase = mock_usecase
+
+    await state.handle_submit("質問", "システム指示", show_user_prompt=False)
+
+    assert len(captured) == 1
+    assert captured[0].background is True
+    assert captured[0].max_output_tokens == 128_000
+    assert state.config.last_response_id == "resp_persist_1"
+    assert state.config.last_response_model == "gpt-6.2-sol"
+    assert save_calls >= 1
+
+
+@pytest.mark.asyncio
+async def test_cancel_generation_calls_cancel_response() -> None:
+    """cancel_generation が実行中バックグラウンドレスポンスの cancel_response を呼ぶことを検証します。"""
+    state = AppState()
+    state.is_processing = True
+    state._active_response_id = "resp_running_1"
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    await state.cancel_generation()
+
+    assert state.cancel_event.is_set() is True
+    mock_client.cancel_response.assert_awaited_once_with("resp_running_1")
+
+
+@pytest.mark.asyncio
+async def test_reload_last_response_completed_in_progress_incomplete_and_none() -> None:
+    """reload_last_response が completed / in_progress / incomplete / IDなし を正しく処理することを検証します。"""
+    from src.models import RetrievedResponse, StreamTextDelta, StreamUsage
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.model = "gpt-6.2-sol"
+    state.config.last_response_model = "gpt-6.2-sol"
+    logged: list[tuple[str, str]] = []
+    infos: list[tuple[str, str]] = []
+
+    async def on_text(text: str, tag: str) -> None:
+        logged.append((tag, text))
+
+    async def on_info(title: str, msg: str) -> None:
+        infos.append((title, msg))
+
+    state.on_text_delta = on_text
+    state.on_info = on_info
+    mock_usecase = MagicMock()
+    state.llm_usecase = mock_usecase
+
+    # 1. IDなし
+    state.config.last_response_id = None
+    await state.reload_last_response()
+    assert len(infos) == 1
+    assert infos[0][0] == "再読み込み不可"
+
+    # 2. completed
+    state.config.last_response_id = "resp_done"
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(
+            response_id="resp_done",
+            status="completed",
+            output_text='{"markdown_content": "# 完了レポート"}',
+            usage=StreamUsage(input_tokens=1000, output_tokens=500, total_tokens=1500),
+        )
+    )
+    await state.reload_last_response()
+    assert ("ai_replace", '{"markdown_content": "# 完了レポート"}') in logged
+    assert "Cost: $" in state.cost_info
+
+    # 3. in_progress -> resume stream
+    logged.clear()
+    state.config.last_response_id = "resp_prog"
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(response_id="resp_prog", status="in_progress")
+    )
+
+    async def fake_resume(
+        response_id: str,
+        *,
+        starting_after: int | None = None,
+        cancel_event: object = None,
+    ) -> AsyncGenerator[StreamResult]:
+        yield StreamTextDelta(delta="続きのテキスト")
+        yield StreamUsage(input_tokens=100, output_tokens=200, total_tokens=300)
+
+    mock_usecase.resume_response_stream = fake_resume
+    await state.reload_last_response()
+    assert ("ai_replace", "") in logged
+    assert ("ai", "続きのテキスト") in logged
+
+    # 4. incomplete
+    logged.clear()
+    state.config.last_response_id = "resp_inc"
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(
+            response_id="resp_inc",
+            status="incomplete",
+            output_text="途中テキスト",
+            incomplete_reason="max_output_tokens",
+        )
+    )
+    await state.reload_last_response()
+    assert ("ai_replace", "途中テキスト") in logged
+    assert any(tag == "error" and "max_output_tokens" in msg for tag, msg in logged)
+
+
+@pytest.mark.asyncio
+async def test_set_active_pdf_rejects_non_pdf_with_edinet_message(tmp_path: Path) -> None:
+    """PDF以外のファイルが選択された際に指定のEDINET案内エラーを返すことを検証します。"""
+    expected_msg = (
+        "EDINET(https://disclosure2.edinet-fsa.go.jp/)からダウンロードしたPDFの有価証券報告書を選択してください。"
+    )
+    txt_file = tmp_path / "report.txt"
+    txt_file.write_text("not a pdf", encoding="utf-8")
+
+    fake_pdf = tmp_path / "fake.pdf"
+    fake_pdf.write_text("not really pdf content", encoding="utf-8")
+
+    valid_pdf = tmp_path / "valid.pdf"
+    valid_pdf.write_bytes(b"%PDF-1.7\nvalid")
+
+    state = AppState()
+    state.config.active_pdf_path = None
+    errors: list[tuple[str, str]] = []
+
+    async def capture_error(title: str, msg: str) -> None:
+        errors.append((title, msg))
+
+    state.on_error = capture_error
+
+    await state.set_active_pdf(str(txt_file))
+    assert state.config.active_pdf_path is None
+    assert errors[-1][1] == expected_msg
+
+    await state.set_active_pdf(str(fake_pdf))
+    assert state.config.active_pdf_path is None
+    assert errors[-1][1] == expected_msg
+
+    await state.set_active_pdf(str(valid_pdf))
+    assert state.config.active_pdf_path == str(valid_pdf)
+
+
+@pytest.mark.asyncio
+async def test_update_api_key_clears_caches_and_clear_context_noop_while_processing() -> None:
+    """APIキー切替時にキャッシュ・会話状態がクリアされ、生成中はclear_contextが無効であることを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-old-key"
+    state.config.last_response_id = "resp_old"
+    state._uploaded_file_cache[("path.pdf", 1, 2)] = "file_old"
+    state._sent_file_ids.add("file_old")
+    state._last_sent_developer_prompt = "old prompt"
+    state._active_response_id = "resp_active"
+
+    state.is_processing = True
+    await state.clear_context()
+    assert state._active_response_id == "resp_active"
+    assert state.config.last_response_id == "resp_old"
+
+    state.is_processing = False
+    await state.update_api_key("sk-new-key", silent=True)
+    assert state._uploaded_file_cache == {}
+    assert state._sent_file_ids == set()
+    assert state._last_sent_developer_prompt is None
+    assert state._active_response_id is None
+    assert state.config.last_response_id is None

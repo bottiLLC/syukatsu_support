@@ -116,3 +116,12 @@ def test_legacy_mode_mapping_backward_compatibility() -> None:
     assert manager.get_prompt("有価証券報告書 -財務分析-") == manager.get_prompt(MODE_FINANCIAL)
     assert manager.get_prompt("有価証券報告書 -人的資本分析-") == manager.get_prompt(MODE_HUMAN_CAPITAL)
     assert len(manager.get_prompt("有価証券報告書 -財務分析-")) > 100
+
+
+def test_prompt_manager_non_dict_json_falls_back(tmp_path: Path) -> None:
+    """system_prompts.json のルートが辞書以外の場合もクラッシュせずフォールバックすることを検証します。"""
+    bad_file = tmp_path / "system_prompts.json"
+    bad_file.write_text('["not", "a", "dict"]', encoding="utf-8")
+
+    manager = PromptManager(filepath=str(bad_file))
+    assert MODE_FINANCIAL in manager.get_all_modes()

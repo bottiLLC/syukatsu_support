@@ -89,3 +89,23 @@ async def test_rag_manager_select_store_enables_actions_and_loads_files() -> Non
     assert dialog.del_store_btn.disabled is False
     assert dialog.upload_file_btn.disabled is False
     assert len(dialog.file_table.rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_dialog_is_modal_and_dismiss_triggers_refresh() -> None:
+    """RAG管理ダイアログがモーダルであり、閉じられた際に親画面更新コールバックが呼ばれることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[])
+    refresh_cb = AsyncMock()
+
+    dialog = RAGManagerDialog(page, rag_usecase, on_close_refresh=refresh_cb)
+    await dialog.open()
+
+    assert dialog.dialog.modal is True
+    assert dialog.dialog in page.overlay
+
+    dialog._on_dialog_dismiss(MagicMock())
+    assert dialog.dialog not in page.overlay
+    page.run_task.assert_called_once_with(refresh_cb)

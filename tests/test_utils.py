@@ -113,6 +113,10 @@ def test_extract_markdown_content() -> None:
     assert extract_markdown_content("") == ""
     assert extract_markdown_content(None) == ""
 
+    # 7. 単一パス JSON アンエスケープ（二重アンエスケープ防止・Unicodeエスケープ）
+    escaped_backslash_n = '{"markdown_content": "リテラル\\\\nと改行\\nと\\u3042'
+    assert extract_markdown_content(escaped_backslash_n) == "リテラル\\nと改行\nとあ"
+
 
 def test_is_msix_packaged_false_in_dev() -> None:
     """通常の開発・テスト環境では is_msix_packaged() が False を返すことを検証します。"""

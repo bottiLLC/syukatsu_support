@@ -30,6 +30,14 @@ LICENSE_URL: Final[str] = "https://github.com/bottiLLC/syukatsu_support/blob/mai
 SUPPORT_ISSUES_URL: Final[str] = "https://github.com/bottiLLC/syukatsu_support/issues"
 
 
+def _close_and_remove_dialog(page: ft.Page, dlg: ft.AlertDialog) -> None:
+    """ダイアログを閉じ、page.overlay から除去します。"""
+    dlg.open = False
+    if dlg in page.overlay:
+        page.overlay.remove(dlg)
+    page.update()
+
+
 def open_info_or_error_dialog(
     page: ft.Page,
     title: str,
@@ -41,8 +49,7 @@ def open_info_or_error_dialog(
     """情報またはエラーダイアログを表示し、生成した AlertDialog を返します。"""
 
     def close_dlg(_e: ft.Event[ft.TextButton]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     actions: list[ft.Control] = [ft.TextButton("OK", on_click=close_dlg)]
 
@@ -64,11 +71,16 @@ def open_info_or_error_dialog(
             ),
         )
 
+    def on_dismiss_dlg(_e: ft.Event[ft.DialogControl]) -> None:
+        if dlg in page.overlay:
+            page.overlay.remove(dlg)
+
     dlg = ft.AlertDialog(
         title=ft.Text(title, color=ft.Colors.RED if is_error else ft.Colors.BLUE),
         content=ft.Text(msg),
         actions=actions,
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=on_dismiss_dlg,
     )
     page.overlay.append(dlg)
     dlg.open = True
@@ -89,13 +101,11 @@ def open_api_key_dialog(
         if not val:
             await on_validation_error("入力エラー", "APIキーを入力してください。")
             return
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
         await on_save(val)
 
     def close_dialog(_ev: ft.Event[ft.TextButton]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     def on_submit_key(_ev: ft.Event[ft.TextField]) -> None:
         page.run_task(save_key)
@@ -150,14 +160,13 @@ def open_clear_context_dialog(page: ft.Page, on_confirm: Callable[[], Awaitable[
 
     def confirm_clear(_ev: ft.Event[ft.TextButton]) -> None:
         page.run_task(on_confirm)
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     def cancel_clear(_ev: ft.Event[ft.TextButton]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     dlg = ft.AlertDialog(
+        modal=True,
         title=ft.Text("確認"),
         content=ft.Text("セッションをリセットしますか？"),
         actions=[
@@ -176,23 +185,25 @@ def open_high_cost_model_dialog(
     page: ft.Page,
     model_name: str,
     on_cancel: Callable[[], None],
+    on_confirm: Callable[[], Any] | None = None,
 ) -> ft.AlertDialog:
     """高額推論モデル選択時の確認ダイアログを表示します。"""
 
     def confirm_change(_ev: ft.Event[ft.TextButton]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
+        if on_confirm is not None:
+            on_confirm()
 
     def cancel_change(_ev: ft.Event[ft.TextButton]) -> None:
         on_cancel()
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     msg = (
         f"{model_name} は最上位の高度推論モデルであり、"
         "gpt-6.2-sol や gpt-6.1-terra、gpt-6-luna と比較して高額なコストが発生する可能性があります。モデルを変更しますか？"
     )
     dlg = ft.AlertDialog(
+        modal=True,
         title=ft.Text("確認"),
         content=ft.Text(msg),
         actions=[
@@ -214,17 +225,14 @@ def open_save_format_dialog(
     """レポート出力形式（Word / テキスト）の選択ダイアログを表示します。"""
 
     def close_format_dlg(_ev: ft.Event[ft.TextButton]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     def select_docx(_ev: ft.Event[ft.Button]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
         page.run_task(on_select_format, "docx")
 
     def select_txt(_ev: ft.Event[ft.Button]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
         page.run_task(on_select_format, "txt")
 
     dlg = ft.AlertDialog(
@@ -250,8 +258,7 @@ def open_about_dialog(page: ft.Page) -> ft.AlertDialog:
     """アプリ情報（バージョン・プライバシーポリシー・ライセンス・サポート窓口）ダイアログを表示します。"""
 
     def close_dlg(_ev: ft.Event[ft.TextButton]) -> None:
-        dlg.open = False
-        page.update()
+        _close_and_remove_dialog(page, dlg)
 
     dlg = ft.AlertDialog(
         modal=True,

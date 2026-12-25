@@ -85,7 +85,7 @@ async def test_process_text_delta() -> None:
 
 @pytest.mark.asyncio
 async def test_process_reasoning_text_delta() -> None:
-    """推論テキスト差分イベントが正しくパースされることを検証します。"""
+    """推論テキスト差分イベントがJSON出力バッファへ混入しないよう無視されることを検証します。"""
     client = OpenAIClient("test-key")
 
     event_delta = MagicMock()
@@ -93,8 +93,50 @@ async def test_process_reasoning_text_delta() -> None:
     event_delta.delta = " Thinking..."
 
     result = client._process_event(event_delta)
-    assert isinstance(result, StreamTextDelta)
-    assert result.delta == " Thinking..."
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_process_error_event_top_level_fields() -> None:
+    """ResponseErrorEvent の直下 message / code が正しく抽出されることを検証します。"""
+    from types import SimpleNamespace
+
+    from src.models import StreamError
+
+    client = OpenAIClient("test-key")
+    event = SimpleNamespace(
+        type="error",
+        code="rate_limit_exceeded",
+        message="Rate limit reached for requests",
+        param=None,
+        sequence_number=1,
+    )
+    result = client._process_event(event)
+    assert isinstance(result, StreamError)
+    assert "Unknown stream error" not in result.message
+    assert "一時的な利用制限" in result.message
+
+
+@pytest.mark.asyncio
+async def test_resilient_api_call_does_not_retry_insufficient_quota() -> None:
+    """insufficient_quota の RateLimitError はリトライせず即座に送出されることを検証します。"""
+    from src.core.resilience import resilient_api_call
+
+    calls = 0
+
+    @resilient_api_call()
+    async def fail_quota() -> None:
+        nonlocal calls
+        calls += 1
+        raise RateLimitError(
+            message="You exceeded your current quota.",
+            response=MagicMock(status_code=429, headers={}),
+            body={"error": {"code": "insufficient_quota"}},
+        )
+
+    with pytest.raises(RateLimitError):
+        await fail_quota()
+    assert calls == 1
 
 
 @pytest.mark.asyncio
@@ -181,3 +223,115 @@ async def test_stream_analysis_forwards_prompt_cache_options_in_extra_body() -> 
     assert "prompt_cache_options" not in captured_params
     assert captured_params["prompt_cache_key"] == "syukatsu:pdf:file-123"
     assert captured_params["extra_body"] == {"prompt_cache_options": {"mode": "implicit", "ttl": "30m"}}
+
+
+@pytest.mark.asyncio
+async def test_process_incomplete_and_failed_events() -> None:
+    """response.incomplete および response.failed イベントが正しく変換されることを検証します。"""
+    from src.models import StreamError, StreamIncomplete
+
+    client = OpenAIClient("test-key")
+
+    incomplete_event = MagicMock()
+    incomplete_event.type = "response.incomplete"
+    incomplete_event.response.incomplete_details.reason = "max_output_tokens"
+    res_inc = client._process_event(incomplete_event)
+    assert isinstance(res_inc, StreamIncomplete)
+    assert res_inc.reason == "max_output_tokens"
+
+    failed_event = MagicMock()
+    failed_event.type = "response.failed"
+    failed_event.response.error.message = "server boom"
+    res_fail = client._process_event(failed_event)
+    assert isinstance(res_fail, StreamError)
+    assert "server boom" in res_fail.message or "エラー" in res_fail.message
+
+
+@pytest.mark.asyncio
+async def test_execute_stream_auto_resume_ignores_keepalive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """バックグラウンドストリームが中断した際に keepalive を除外した最後の sequence_number で再開することを検証します。"""
+    from collections.abc import AsyncGenerator
+
+    from src.models import StreamStatusNotice
+
+    client = OpenAIClient("test-key")
+    monkeypatch.setattr("src.infrastructure.openai_client.STREAM_RESUME_BACKOFF_SECONDS", 0.0)
+
+    async def initial_stream() -> AsyncGenerator[MagicMock]:
+        ev_created = MagicMock(type="response.created", sequence_number=0)
+        ev_created.response.id = "resp_bg_1"
+        yield ev_created
+        yield MagicMock(type="response.output_text.delta", sequence_number=5, delta="前半")
+        yield MagicMock(type="keepalive", sequence_number=999)
+        raise RuntimeError("connection dropped")
+
+    captured_resume: dict[str, object] = {}
+
+    async def resumed_stream() -> AsyncGenerator[MagicMock]:
+        yield MagicMock(type="response.output_text.delta", sequence_number=6, delta="後半")
+        ev_done = MagicMock(type="response.completed", sequence_number=7)
+        ev_done.response.usage = {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}
+        yield ev_done
+
+    async def fake_create_stream(_client: object, _params: dict[str, object]) -> AsyncGenerator[MagicMock]:
+        return initial_stream()
+
+    async def fake_resume_stream(
+        _client: object, response_id: str, starting_after: int | None = None
+    ) -> AsyncGenerator[MagicMock]:
+        captured_resume["response_id"] = response_id
+        captured_resume["starting_after"] = starting_after
+        return resumed_stream()
+
+    mock_sdk_client = AsyncMock()
+    mock_sdk_client.__aenter__ = AsyncMock(return_value=mock_sdk_client)
+    mock_sdk_client.__aexit__ = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk_client)
+    monkeypatch.setattr(client, "_create_stream", fake_create_stream)
+    monkeypatch.setattr(client, "_resume_stream", fake_resume_stream)
+
+    results = [ev async for ev in client._execute_stream({"model": "gpt-6.2-sol", "background": True, "stream": True})]
+
+    assert captured_resume == {"response_id": "resp_bg_1", "starting_after": 5}
+    assert any(isinstance(r, StreamStatusNotice) and "通信復旧" in r.message for r in results)
+    deltas = [r.delta for r in results if isinstance(r, StreamTextDelta)]
+    assert deltas == ["前半", "後半"]
+    assert any(isinstance(r, StreamUsage) and r.output_tokens == 20 for r in results)
+
+
+@pytest.mark.asyncio
+async def test_retrieve_and_cancel_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    """retrieve_response と cancel_response が OpenAI SDK を適切に呼び出し結果を変換することを検証します。"""
+    client = OpenAIClient("test-key")
+
+    mock_raw = MagicMock()
+    mock_raw.id = "resp_saved_1"
+    mock_raw.status = "completed"
+    mock_raw.output_text = '{"markdown_content": "# 復元済み"}'
+    mock_raw.usage = {"input_tokens": 500, "output_tokens": 120, "total_tokens": 620}
+    mock_raw.incomplete_details = None
+    mock_raw.error = None
+
+    mock_cancel_res = MagicMock()
+    mock_cancel_res.status = "cancelled"
+
+    mock_sdk_client = MagicMock()
+    mock_sdk_client.__aenter__ = AsyncMock(return_value=mock_sdk_client)
+    mock_sdk_client.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk_client.responses.retrieve = AsyncMock(return_value=mock_raw)
+    mock_sdk_client.responses.cancel = AsyncMock(return_value=mock_cancel_res)
+
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk_client)
+
+    retrieved = await client.retrieve_response("resp_saved_1")
+    assert retrieved.response_id == "resp_saved_1"
+    assert retrieved.status == "completed"
+    assert retrieved.output_text == '{"markdown_content": "# 復元済み"}'
+    assert retrieved.usage is not None
+    assert retrieved.usage.input_tokens == 500
+    mock_sdk_client.responses.retrieve.assert_awaited_once_with("resp_saved_1")
+
+    status = await client.cancel_response("resp_saved_1")
+    assert status == "cancelled"
+    mock_sdk_client.responses.cancel.assert_awaited_once_with("resp_saved_1")

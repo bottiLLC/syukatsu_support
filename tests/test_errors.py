@@ -242,3 +242,15 @@ def test_generic_openai_and_system_error_translation() -> None:
     msg_sys = src_translate(gen_sys)
     assert "システムエラー" in msg_sys
     assert "■ 対応方法:" in msg_sys
+
+
+def test_api_error_not_misclassified_as_app_lock_or_unicode() -> None:
+    """APIError 内の permission denied / blocked / ascii 文字列が誤分類されないことを検証します。"""
+    err_403 = openai.PermissionDeniedError(
+        message="Permission denied: account blocked for ascii policy violation",
+        response=MagicMock(status_code=403, headers={}),
+        body=None,
+    )
+    msg_403 = src_translate(err_403)
+    assert "多重起動" not in msg_403
+    assert "APIキー文字エラー" not in msg_403
