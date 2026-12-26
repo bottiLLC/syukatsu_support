@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Final
 
@@ -73,8 +74,21 @@ class SecurityManager:
     """APIキーの暗号化および復号化をFernetアルゴリズムで提供するクラス。"""
 
     @staticmethod
+    def _load_existing_key() -> bytes | None:
+        """既存の暗号化キーを読み取り専用で取得します（欠損・破損時は再生成・上書きしません）。"""
+        if not KEY_FILE.exists():
+            return None
+        try:
+            existing_key = KEY_FILE.read_bytes()
+            Fernet(existing_key)
+            return existing_key
+        except (ValueError, OSError) as e:
+            log.warning("既存の暗号化キーを読み込めませんでした", error=str(e), path=str(KEY_FILE))
+            return None
+
+    @staticmethod
     def _get_or_create_key() -> bytes:
-        """暗号化キーを取得または新規生成して返します。"""
+        """暗号化キーを取得または新規生成して返します（暗号化時のみ呼び出されます）。"""
         ensure_storage_initialized()
         if KEY_FILE.exists():
             try:
@@ -89,13 +103,23 @@ class SecurityManager:
 
         log.info("新しい暗号化キーを生成しています。")
         key = Fernet.generate_key()
+        tmp_path: Path | None = None
         try:
-            tmp_key = KEY_FILE.with_suffix(KEY_FILE.suffix + ".tmp")
-            tmp_key.write_bytes(key)
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=DATA_DIR,
+                prefix=".secret.key.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                tmp_file.write(key)
             if os.name == "posix":
-                tmp_key.chmod(0o600)
-            os.replace(tmp_key, KEY_FILE)
+                tmp_path.chmod(0o600)
+            os.replace(tmp_path, KEY_FILE)
         except OSError as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             log.critical("暗号化キーの保存に失敗しました", error=str(e), path=str(KEY_FILE))
             raise
         return key
@@ -114,11 +138,14 @@ class SecurityManager:
 
     @classmethod
     def decrypt(cls, cipher_text: str) -> str | None:
-        """暗号化された文字列を復号化します。失敗時は None を返します。"""
+        """暗号化された文字列を復号化します。鍵欠損・破損・失敗時は鍵を再生成せず None を返します。"""
         if not cipher_text:
             return None
+        key = cls._load_existing_key()
+        if key is None:
+            return None
         try:
-            fernet = Fernet(cls._get_or_create_key())
+            fernet = Fernet(key)
             return fernet.decrypt(cipher_text.encode("utf-8")).decode("utf-8")
         except (InvalidToken, Exception) as e:
             log.warning("復号化に失敗しました", error=str(e))
@@ -176,7 +203,10 @@ class ConfigManager:
         env_key = os.getenv("OPENAI_API_KEY")
         if version_mismatch:
             migrated = UserConfig(api_key=decrypted_key, app_version=APP_VERSION)
-            ConfigManager.save(migrated)
+            try:
+                ConfigManager.save(migrated)
+            except (OSError, RuntimeError) as save_err:
+                log.warning("移行後の設定保存に失敗しました", error=str(save_err), path=str(CONFIG_FILE))
             if env_key:
                 migrated.api_key = env_key
             return migrated
@@ -207,8 +237,9 @@ class ConfigManager:
 
     @staticmethod
     def save(config: UserConfig) -> None:
-        """ユーザー設定を設定ファイル (config.json) に永続化します。"""
+        """ユーザー設定を設定ファイル (config.json) にアトミックに永続化します。"""
         ensure_storage_initialized()
+        tmp_path: Path | None = None
         try:
             data = config.model_dump(exclude={"api_key"})
             if config.api_key:
@@ -217,11 +248,21 @@ class ConfigManager:
                     raise RuntimeError("APIキーの暗号化に失敗しました")
                 data["encrypted_api_key"] = encrypted
 
-            tmp_config = CONFIG_FILE.with_suffix(CONFIG_FILE.suffix + ".tmp")
-            with tmp_config.open("w", encoding="utf-8") as f:
-                json.dump(data, f, indent=4)
-            os.replace(tmp_config, CONFIG_FILE)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=DATA_DIR,
+                prefix="config.json.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+                json.dump(data, tmp_file, indent=4)
+            os.replace(tmp_path, CONFIG_FILE)
 
             log.info("設定が正常に保存されました。", path=str(CONFIG_FILE))
-        except OSError as e:
+        except (OSError, RuntimeError) as e:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
             log.error("設定の保存に失敗しました", error=str(e), path=str(CONFIG_FILE))
+            raise

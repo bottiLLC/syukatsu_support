@@ -29,6 +29,7 @@ from typing import Any, Final
 
 import structlog
 
+from src.core.errors import mask_secrets
 from src.core.utils import get_log_dir
 
 DEFAULT_LOG_DIR: Final[Path] = get_log_dir()
@@ -38,6 +39,26 @@ _SUPPRESSED_SOCKET_ERRORS: Final[tuple[str, ...]] = (
     "WinError 10022",
     "event loop self pipe",
 )
+
+
+class _SafeRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """Windows のファイルロックによるローテーション時の PermissionError を安全に回避するハンドラ。"""
+
+    def doRollover(self) -> None:
+        with contextlib.suppress(PermissionError):
+            super().doRollover()
+
+
+def _mask_secrets_processor(
+    _logger: Any,
+    _method_name: str,
+    event_dict: structlog.types.EventDict,
+) -> structlog.types.EventDict:
+    """構造化ログ内の文字列値から API キー等の機密情報を伏字化します。"""
+    for key, value in list(event_dict.items()):
+        if isinstance(value, str):
+            event_dict[key] = mask_secrets(value)
+    return event_dict
 
 
 class _SuppressBenignSocketErrorFilter(logging.Filter):
@@ -66,12 +87,10 @@ def setup_logging(log_file: Path | None = None) -> None:
         with contextlib.suppress(Exception):
             sys.stdout.reconfigure(encoding="utf-8")
 
-    target_log_file = log_file or DEFAULT_LOG_FILE
-    target_log_file.parent.mkdir(parents=True, exist_ok=True)
-
     shared_processors: list[structlog.types.Processor] = [
         structlog.stdlib.add_log_level,
         structlog.processors.TimeStamper(fmt="iso"),
+        _mask_secrets_processor,
     ]
 
     file_formatter = structlog.stdlib.ProcessorFormatter(
@@ -91,14 +110,21 @@ def setup_logging(log_file: Path | None = None) -> None:
 
     noise_filter = _SuppressBenignSocketErrorFilter()
 
-    file_handler = logging.handlers.RotatingFileHandler(
-        target_log_file,
-        maxBytes=5 * 1024 * 1024,
-        backupCount=3,
-        encoding="utf-8",
-    )
-    file_handler.setFormatter(file_formatter)
-    file_handler.addFilter(noise_filter)
+    file_handler: logging.Handler | None = None
+    target_log_file = log_file or DEFAULT_LOG_FILE
+    try:
+        target_log_file.parent.mkdir(parents=True, exist_ok=True)
+        fh = _SafeRotatingFileHandler(
+            target_log_file,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
+        fh.setFormatter(file_formatter)
+        fh.addFilter(noise_filter)
+        file_handler = fh
+    except OSError:
+        file_handler = None
 
     console_handler: logging.StreamHandler[Any] | None = None
     if sys.stdout is not None:
@@ -112,7 +138,8 @@ def setup_logging(log_file: Path | None = None) -> None:
         with contextlib.suppress(Exception):
             handler.close()
     root_logger.setLevel(logging.INFO)
-    root_logger.addHandler(file_handler)
+    if file_handler is not None:
+        root_logger.addHandler(file_handler)
     if console_handler is not None:
         root_logger.addHandler(console_handler)
 

@@ -100,3 +100,33 @@ def test_setup_logging_suppresses_winerror_10022_in_exc_info(tmp_path: Path) -> 
     content = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
     assert "WinError 10022" not in content
     assert "_ProactorBasePipeTransport._call_connection_lost" not in content
+
+
+def test_setup_logging_survives_file_handler_oserror_and_masks_secrets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ログファイル作成失敗時でもコンソールログと structlog が維持され、秘密情報がマスクされることを検証します。"""
+
+    def fail_mkdir(self: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError("read-only dir")
+
+    monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+    setup_logging(log_file=tmp_path / "blocked" / "app.log")
+
+    root_logger = logging.getLogger()
+    assert any(isinstance(h, logging.StreamHandler) for h in root_logger.handlers)
+
+    # Restore mkdir for normal log masking verification
+    monkeypatch.undo()
+    log_path = tmp_path / "mask" / "app.log"
+    setup_logging(log_file=log_path)
+    structlog.get_logger("mask_test").info(
+        "leaked",
+        detail="key=sk-proj-SECRET1234567890 auth=Bearer tok_secret_value_999",
+    )
+    for handler in logging.getLogger().handlers:
+        handler.flush()
+    log_content = log_path.read_text(encoding="utf-8")
+    assert "sk-proj-SECRET1234567890" not in log_content
+    assert "tok_secret_value_999" not in log_content

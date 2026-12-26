@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import docx
+import pytest
 
 from src.ui.report_saver import build_report_filename, save_error_log_file, save_report_file
 
@@ -60,3 +61,27 @@ def test_save_error_log_file_writes_timestamped_message(tmp_path: Path) -> None:
     content = out.read_text(encoding="utf-8")
     assert "APIエラー" in content
     assert "認証に失敗しました。" in content
+
+
+def test_save_report_and_error_log_create_parent_dirs_and_cleanup_tmp_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """親ディレクトリ自動作成と、書き込み置換失敗時の既存ファイル保護・一時ファイル削除を検証します。"""
+    nested_txt = tmp_path / "deep" / "dir" / "report.txt"
+    save_report_file("本文テスト", nested_txt, "txt")
+    assert nested_txt.read_text(encoding="utf-8") == "本文テスト"
+
+    nested_err = tmp_path / "err" / "dir" / "error.txt"
+    save_error_log_file("タイトル", "詳細", nested_err)
+    assert nested_err.exists()
+
+    def fail_replace(_src: object, _dst: object) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("src.ui.report_saver.os.replace", fail_replace)
+    with pytest.raises(PermissionError):
+        save_report_file("上書き失敗", nested_txt, "txt")
+
+    assert nested_txt.read_text(encoding="utf-8") == "本文テスト"
+    assert list(nested_txt.parent.glob("*.tmp")) == []

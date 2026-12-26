@@ -254,3 +254,37 @@ def test_api_error_not_misclassified_as_app_lock_or_unicode() -> None:
     msg_403 = src_translate(err_403)
     assert "多重起動" not in msg_403
     assert "APIキー文字エラー" not in msg_403
+
+
+def test_mask_secrets_and_error_classification_fixes() -> None:
+    """秘密情報マスク、UnicodeDecodeError/非API capacity の誤分類防止、月間上限優先判定を検証します。"""
+    from src.core.errors import mask_secrets
+
+    raw_secret = (
+        "Error with sk-proj-ABCDEF1234567890, sk-svcacct-abc_def-1234567890_xyz, and Bearer mysecretbearertoken123"
+    )
+    masked = mask_secrets(raw_secret)
+    assert "sk-proj-ABCDEF1234567890" not in masked
+    assert "sk-svcacct-abc_def-1234567890_xyz" not in masked
+    assert "1234567890_xyz" not in masked
+    assert "mysecretbearertoken123" not in masked
+
+    sys_msg = src_translate(RuntimeError(raw_secret))
+    assert "sk-proj-ABCDEF1234567890" not in sys_msg
+    assert "mysecretbearertoken123" not in sys_msg
+
+    # UnicodeDecodeError must NOT be misclassified as API key character error
+    dec_err = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+    assert "APIキー文字エラー" not in src_translate(dec_err)
+
+    # 429 monthly usage limit mentioning billing must map to 月間利用上限到達
+    usage_limit_err = openai.RateLimitError(
+        message="Organization usage limit exceeded; check billing settings.",
+        response=MagicMock(status_code=429, headers={}),
+        body={"error": {"code": "organization_usage_limit_exceeded"}},
+    )
+    assert "月間利用上限到達" in src_translate(usage_limit_err)
+
+    # Non-API RuntimeError mentioning capacity must NOT map to 503
+    cap_err = RuntimeError("Local buffer capacity exceeded")
+    assert "503" not in src_translate(cap_err)

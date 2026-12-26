@@ -21,7 +21,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Final
 
@@ -30,11 +32,13 @@ from docx.document import Document as DocxDocument
 from docx.shared import Pt, RGBColor
 from docx.text.paragraph import Paragraph
 
-_HEADING_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(#{1,4})\s+(.+)$")
+_HEADING_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(#{1,6})\s+(.+)$")
 _BULLET_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[-*・]\s+(.+)$")
 _NUMBERED_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+[.)]\s+(.+)$")
 _QUOTE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^>\s*(.+)$")
 _BOLD_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(\*\*.*?\*\*)")
+_TABLE_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\\)\|")
+_SEP_CELL_PATTERN: Final[re.Pattern[str]] = re.compile(r"^:?-{1,}:?$")
 
 
 def _add_formatted_runs(paragraph: Paragraph, text: str) -> None:
@@ -56,28 +60,33 @@ def _add_formatted_runs(paragraph: Paragraph, text: str) -> None:
 
 
 def _parse_table_row(line: str) -> list[str]:
-    """Markdownテーブルの行文字列をセル単位のリストに分割します。"""
+    """Markdownテーブルの行文字列をエスケープ考慮でセル単位のリストに分割します。"""
     trimmed = line.strip()
     if trimmed.startswith("|"):
         trimmed = trimmed[1:]
     if trimmed.endswith("|"):
-        trimmed = trimmed[:-1]
-    return [cell.strip() for cell in trimmed.split("|")]
+        prefix = trimmed[:-1]
+        trailing_bs = len(prefix) - len(prefix.rstrip("\\"))
+        if trailing_bs % 2 == 0:
+            trimmed = prefix
+    return [cell.replace(r"\|", "|").strip() for cell in _TABLE_SPLIT_PATTERN.split(trimmed)]
 
 
 def _is_table_separator(line: str) -> bool:
-    """Markdownテーブルの区切り行（|---|---|等）であるかを判定します。"""
+    """Markdownテーブルの区切り行（|---|---|等）であるかを厳格に判定します。"""
     cells = _parse_table_row(line)
-    return len(cells) > 0 and all(re.match(r"^:?-+:?$", cell) for cell in cells if cell)
+    return len(cells) > 0 and all(bool(_SEP_CELL_PATTERN.fullmatch(cell)) for cell in cells)
 
 
 def _render_table(doc: DocxDocument, table_lines: list[str]) -> None:
     """Markdownテーブル行のリストをWordテーブルとしてドキュメントに挿入します。"""
-    rows_data: list[list[str]] = []
-    for line in table_lines:
-        if _is_table_separator(line):
-            continue
-        rows_data.append(_parse_table_row(line))
+    if len(table_lines) < 2 or not _is_table_separator(table_lines[1]):
+        for line in table_lines:
+            p = doc.add_paragraph()
+            _add_formatted_runs(p, line)
+        return
+
+    rows_data = [_parse_table_row(line) for idx, line in enumerate(table_lines) if idx != 1]
 
     if not rows_data:
         return
@@ -90,12 +99,13 @@ def _render_table(doc: DocxDocument, table_lines: list[str]) -> None:
         for c_idx in range(max_cols):
             cell_text = row[c_idx] if c_idx < len(row) else ""
             cell = table.cell(r_idx, c_idx)
-            cell.text = cell_text
+            p = cell.paragraphs[0]
+            p.clear()
+            _add_formatted_runs(p, cell_text)
             # ヘッダー行は太字に設定
             if r_idx == 0:
-                for paragraph in cell.paragraphs:
-                    for run in paragraph.runs:
-                        run.bold = True
+                for run in p.runs:
+                    run.bold = True
 
     # テーブルの後に空行を追加
     doc.add_paragraph()
@@ -132,6 +142,7 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
 
     lines = _sanitize_xml_text(markdown_text).splitlines()
     table_buffer: list[str] = []
+    in_code_block = False
 
     def flush_table() -> None:
         if table_buffer:
@@ -140,6 +151,18 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
 
     for line in lines:
         stripped = line.strip()
+
+        if stripped.startswith("```"):
+            flush_table()
+            in_code_block = not in_code_block
+            continue
+
+        if in_code_block:
+            code_p = doc.add_paragraph()
+            code_run = code_p.add_run(line)
+            code_run.font.name = "Consolas"
+            code_run.font.size = Pt(9.5)
+            continue
 
         # テーブル行の判定
         if stripped.startswith("|") and stripped.endswith("|"):
@@ -152,11 +175,11 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
         if not stripped:
             continue
 
-        # 見出し判定 (#, ##, ###, ####)
+        # 見出し判定 (#..######)
         heading_match = _HEADING_PATTERN.match(stripped)
         if heading_match:
             hashes, heading_text = heading_match.groups()
-            level = min(len(hashes), 4)
+            level = min(len(hashes), 6)
             p = doc.add_heading(level=level)
             _add_formatted_runs(p, heading_text)
             continue
@@ -191,5 +214,19 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
 
     flush_table()
 
-    doc.save(str(target_path))
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=target_path.parent,
+            prefix=f".{target_path.stem}_",
+            suffix=".docx.tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+        doc.save(str(tmp_path))
+        os.replace(tmp_path, target_path)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
     return target_path

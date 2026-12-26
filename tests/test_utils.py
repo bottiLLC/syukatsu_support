@@ -121,3 +121,34 @@ def test_extract_markdown_content() -> None:
 def test_is_msix_packaged_false_in_dev() -> None:
     """通常の開発・テスト環境では is_msix_packaged() が False を返すことを検証します。"""
     assert is_msix_packaged() is False
+
+
+def test_clean_citation_markers_preserves_headings_and_strips_real_filenames() -> None:
+    """正当な見出し内の resource/source 語句を保護し、実ファイル名付き引用と複数連結引用を完全に除去することを検証します。"""
+    preserved = "[P.18 【Human resource戦略】] と [P.45 【Open-source 活用】]"
+    assert clean_citation_markers(preserved) == preserved
+
+    with_filename = "売上高は増加【4:0†有価証券報告書.pdf】した[turn0file1, turn0file2]。"
+    assert clean_citation_markers(with_filename) == "売上高は増加した。"
+
+
+def test_extract_markdown_content_preserves_even_trailing_backslashes() -> None:
+    """末尾バックスラッシュが偶数本のときは削らず、奇数本のときのみ末尾1文字を除去することを検証します。"""
+    even_chunk = '{"markdown_content": "C:\\\\'
+    assert extract_markdown_content(even_chunk) == "C:\\"
+
+    odd_chunk = '{"markdown_content": "C:\\\\\\'
+    assert extract_markdown_content(odd_chunk) == "C:\\"
+
+
+def test_extract_markdown_content_hypothesis_no_crash() -> None:
+    """任意のバックスラッシュ混在文字列でも extract_markdown_content が例外なく完了することを検証します。"""
+    from hypothesis import given
+    from hypothesis import strategies as st
+
+    @given(suffix=st.text(alphabet='\\abc"nt', max_size=20))
+    def check(suffix: str) -> None:
+        result = extract_markdown_content('{"markdown_content": "' + suffix)
+        assert isinstance(result, str)
+
+    check()

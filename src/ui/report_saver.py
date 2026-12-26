@@ -17,12 +17,38 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from src.core.docx_exporter import export_markdown_to_docx
 from src.core.utils import clean_citation_markers
+
+
+def _write_text_atomic(text: str, output_path: Path) -> Path:
+    """親ディレクトリを自動作成し、一時ファイル経由で UTF-8 テキストをアトミックに保存します。"""
+    target = Path(output_path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target.parent,
+            prefix=f".{target.stem}_",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(text)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
 
 
 def build_report_filename(fmt: Literal["docx", "txt"], now: datetime | None = None) -> str:
@@ -33,16 +59,14 @@ def build_report_filename(fmt: Literal["docx", "txt"], now: datetime | None = No
 
 
 def save_report_file(content: str, output_path: Path, fmt: Literal["docx", "txt"]) -> Path:
-    """レポート本文をクリーンアップし、Word (.docx) またはテキスト (.txt) として保存します。"""
+    """レポート本文をクリーンアップし、Word (.docx) またはテキスト (.txt) としてアトミックに保存します。"""
     cleaned_export = clean_citation_markers(content.strip()) or ""
     if fmt == "docx":
         return export_markdown_to_docx(cleaned_export, output_path)
-    output_path.write_text(cleaned_export, encoding="utf-8")
-    return output_path
+    return _write_text_atomic(cleaned_export, output_path)
 
 
 def save_error_log_file(title: str, message: str, output_path: Path, now: datetime | None = None) -> Path:
-    """エラーダイアログの内容をタイムスタンプ付きUTF-8テキストファイルとして保存します。"""
+    """エラーダイアログの内容をタイムスタンプ付きUTF-8テキストファイルとしてアトミックに保存します。"""
     now_str = (now or datetime.now(UTC)).astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    output_path.write_text(f"[{now_str}] {title}\n{message}", encoding="utf-8")
-    return output_path
+    return _write_text_atomic(f"[{now_str}] {title}\n{message}", output_path)

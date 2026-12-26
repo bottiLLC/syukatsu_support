@@ -235,3 +235,73 @@ def test_config_manager_same_version_keeps_existing_settings(
     assert loaded.analysis_method == AnalysisMethod.RAG
     assert loaded.current_vector_store_id == "vs_keep_me"
     assert loaded.use_file_search is True
+
+
+def test_decrypt_does_not_create_or_overwrite_missing_or_corrupt_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """decrypt() が .secret.key の欠損・破損時に鍵を新規生成・上書きしないことを検証します。"""
+    target_data = tmp_path / "data"
+    target_data.mkdir(parents=True, exist_ok=True)
+    key_file = target_data / ".secret.key"
+
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", target_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", key_file)
+
+    assert SecurityManager.decrypt("dummy-cipher") is None
+    assert not key_file.exists()
+
+    key_file.write_bytes(b"corrupted-key-bytes")
+    assert SecurityManager.decrypt("dummy-cipher") is None
+    assert key_file.read_bytes() == b"corrupted-key-bytes"
+
+
+@pytest.mark.asyncio
+async def test_config_save_propagates_oserror_and_update_api_key_reports_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ConfigManager.save() が OSError を再送出し一時ファイルを残さず、update_api_key() がエラー通知のみ行うことを検証します。"""
+    from src.state import AppState
+
+    target_data = tmp_path / "data"
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", target_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+
+    def fail_replace(_src: object, _dst: object) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("src.infrastructure.security.os.replace", fail_replace)
+
+    with pytest.raises(PermissionError):
+        ConfigManager.save(UserConfig(api_key=None))
+
+    assert list(target_data.glob("*.tmp")) == []
+
+    state = AppState()
+    state.config.api_key = "sk-proj-old-key-0000"
+    state.config.last_response_id = "resp_keep_1"
+    state._uploaded_file_cache[("a.pdf", 1, 2)] = "file_keep_1"
+    errors: list[tuple[str, str]] = []
+    infos: list[tuple[str, str]] = []
+
+    async def cap_err(title: str, msg: str) -> None:
+        errors.append((title, msg))
+
+    async def cap_info(title: str, msg: str) -> None:
+        infos.append((title, msg))
+
+    state.on_error = cap_err
+    state.on_info = cap_info
+    monkeypatch.setattr(state, "save_config", lambda: (_ for _ in ()).throw(PermissionError("locked")))
+
+    await state.update_api_key("sk-proj-test-key-123456")
+    assert len(errors) == 1
+    assert errors[0][0] == "設定保存エラー"
+    assert len(infos) == 0
+    assert state.config.api_key == "sk-proj-old-key-0000"
+    assert state.config.last_response_id == "resp_keep_1"
+    assert state._uploaded_file_cache == {("a.pdf", 1, 2): "file_keep_1"}

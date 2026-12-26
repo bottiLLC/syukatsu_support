@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +26,7 @@ from typing import Any, Literal, cast
 import flet as ft
 
 from src import APP_VERSION
+from src.core.errors import translate_api_error
 from src.core.prompts import MODE_FINANCIAL
 from src.core.utils import clean_citation_markers, extract_markdown_content, get_resource_path
 from src.models import (
@@ -445,10 +447,10 @@ class SyukatsuSupportApp:
             )
             if path:
                 try:
-                    save_error_log_file(title, msg, Path(path))
+                    await asyncio.to_thread(save_error_log_file, title, msg, Path(path))
                     await self._show_info("保存完了", f"エラーログを保存しました:\n{path}")
                 except OSError as ex:
-                    await self._show_error("保存エラー", f"エラーログの保存に失敗しました:\n{ex}")
+                    await self._show_error("保存エラー", f"エラーログの保存に失敗しました:\n{translate_api_error(ex)}")
 
         open_info_or_error_dialog(
             self.page,
@@ -595,11 +597,11 @@ class SyukatsuSupportApp:
                 return
 
             try:
-                save_report_file(text_content, Path(path), file_type)
+                await asyncio.to_thread(save_report_file, text_content, Path(path), file_type)
                 label = "Wordレポート" if file_type == "docx" else "テキストレポート"
                 await self._show_info("保存完了", f"{label}を保存しました:\n{path}")
             except Exception as ex:
-                await self._show_error("保存エラー", f"ファイルの保存に失敗しました:\n{ex}")
+                await self._show_error("保存エラー", f"ファイルの保存に失敗しました:\n{translate_api_error(ex)}")
 
         open_save_format_dialog(self.page, on_select_format=save_as_format)
 

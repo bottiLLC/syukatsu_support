@@ -17,8 +17,8 @@ from typing import Final
 # 例: turn1file2, fileciteturn2file0, 【turn1file2】, [turn1file2], 【4:0†source】
 # 通常の有報引用形式（[P.45 【連結損益計算書】] 等）は安全に保持
 _CITATION_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?:【[^】]*?(?:turn\d+|source|filecite)[^】]*?】"
-    r"|\[(?:turn\d+file\d+|turn\d+search\d+|filecite[a-zA-Z0-9]*)\]"
+    r"(?:【[^】]*?(?:turn\d+|filecite|\d+:\d+†)[^】]*?】"
+    r"|\[(?:\s*(?:turn\d+(?:file|search)\d+|filecite[a-zA-Z0-9]*)\s*(?:[,;]\s*|\s+)*)+\]"
     r"|filecite[a-zA-Z0-9]*"
     r"|turn\d+(?:file|search)\d+)"
 )
@@ -169,9 +169,11 @@ def extract_markdown_content(raw_text: str | None) -> str:
         if end_match:
             # 閉じ引用符の手前までがコンテンツ
             content_part = content_part[: end_match.end() - 1]
-        elif content_part.endswith("\\"):
-            # ストリーミング途中でエスケープ途中の \ を一時除去
-            content_part = content_part[:-1]
+        else:
+            trailing_backslashes = len(content_part) - len(content_part.rstrip("\\"))
+            if trailing_backslashes % 2 == 1:
+                # ストリーミング途中でエスケープ未完の末尾 \ のみ一時除去
+                content_part = content_part[:-1]
 
         # JSON文字列エスケープシーケンスの単一パス・アンエスケープ
         return _unescape_json_string(content_part)

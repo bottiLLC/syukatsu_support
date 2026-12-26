@@ -15,6 +15,7 @@ import structlog
 
 from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
+from src.core.errors import mask_secrets, translate_api_error
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
 from src.core.prompts import MODE_NO_PROMPT, SHARED_BASE_PROMPT, PromptManager
 from src.infrastructure.openai_client import OpenAIClient
@@ -237,8 +238,15 @@ class AppState:
             task.add_done_callback(self._background_tasks.discard)
 
     def save_config(self) -> None:
-        """現在のユーザー設定を永続化ファイルに保存します。"""
+        """現在のユーザー設定を永続化ファイルに保存します（失敗時は例外を送出）。"""
         ConfigManager.save(self.config)
+
+    def _save_config_best_effort(self) -> None:
+        """非クリティカルな設定変更を保存し、一時的な書き込み失敗はログ記録にとどめます。"""
+        try:
+            self.save_config()
+        except (OSError, RuntimeError) as e:
+            log.warning("設定のバックグラウンド保存に失敗しました", error=str(e))
 
     async def update_api_key(self, api_key: str, silent: bool = False) -> None:
         """OpenAI APIキーを検証・保存し、クライアントを再初期化します。"""
@@ -260,12 +268,21 @@ class AppState:
             )
             return
 
-        if cleaned_key != self.config.api_key:
+        prev_key = self.config.api_key
+        self.config.api_key = cleaned_key
+        try:
+            self.save_config()
+        except (OSError, RuntimeError) as e:
+            self.config.api_key = prev_key
+            await self._notify_error(
+                "設定保存エラー",
+                f"APIキーの保存に失敗しました:\n{translate_api_error(e)}",
+            )
+            return
+        if cleaned_key != prev_key:
             self._uploaded_file_cache.clear()
             self.reset_conversation_chain()
             self._active_response_id = None
-        self.config.api_key = cleaned_key
-        self.save_config()
         self.init_client()
         await self._notify()
         if not silent:
@@ -304,7 +321,7 @@ class AppState:
     async def set_view_mode(self, mode: ViewMode) -> None:
         """UI表示モードを切り替えて設定を保存します。"""
         self.config.view_mode = mode
-        self.save_config()
+        self._save_config_best_effort()
         await self._notify()
 
     async def set_active_pdf(self, path: str | None) -> None:
@@ -313,7 +330,7 @@ class AppState:
             if self.config.active_pdf_path is not None:
                 self.reset_conversation_chain()
             self.config.active_pdf_path = None
-            self.save_config()
+            self._save_config_best_effort()
             await self._notify()
             return
 
@@ -337,7 +354,7 @@ class AppState:
         if path != self.config.active_pdf_path:
             self.reset_conversation_chain()
         self.config.active_pdf_path = path
-        self.save_config()
+        self._save_config_best_effort()
         await self._notify()
 
     async def set_analysis_method(self, method: AnalysisMethod) -> None:
@@ -346,7 +363,7 @@ class AppState:
             self.reset_conversation_chain()
         self.config.analysis_method = method
         self.config.use_file_search = method == AnalysisMethod.RAG
-        self.save_config()
+        self._save_config_best_effort()
         await self._notify()
 
     async def clear_context(self) -> None:
@@ -355,7 +372,7 @@ class AppState:
             return
         self.reset_conversation_chain()
         self._active_response_id = None
-        self.save_config()
+        self._save_config_best_effort()
         self.cost_info = "Cost: $0.00000"
         self.status_message = "コンテキストを消去しました。"
         if self.on_clear_text:
@@ -487,7 +504,8 @@ class AppState:
                     self._uploaded_file_cache[cache_key] = file_id
                 except Exception as e:
                     await self._notify_error(
-                        "PDFアップロード失敗", f"OpenAIへのファイルアップロードに失敗しました:\n{e}"
+                        "PDFアップロード失敗",
+                        f"OpenAIへのファイルアップロードに失敗しました:\n{translate_api_error(e)}",
                     )
                     self.status_message = "エラー発生"
                     return
@@ -533,7 +551,7 @@ class AppState:
                     max_output_tokens=max_output_tokens,
                 )
             except Exception as e:
-                await self._notify_error("設定エラー", f"不正な設定値です: {e}")
+                await self._notify_error("設定エラー", f"不正な設定値です: {mask_secrets(str(e))}")
                 self.status_message = "エラー発生"
                 return
 
@@ -575,7 +593,7 @@ class AppState:
                         self._sent_file_ids.add(attached_file_id)
                     self._pending_developer_prompt = None
                     self._pending_file_id = None
-                    self.save_config()
+                    self._save_config_best_effort()
                     self.cost_info = CostCalculator.calculate(self.config.model, event)
                     await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                     await self._notify()
@@ -647,7 +665,7 @@ class AppState:
                 self._sent_file_ids.add(self._pending_file_id)
             self._pending_developer_prompt = None
             self._pending_file_id = None
-            self.save_config()
+            self._save_config_best_effort()
 
         try:
             retrieved = await self.llm_usecase.retrieve_response(response_id)
@@ -715,7 +733,9 @@ class AppState:
                 detail = retrieved.error_message or retrieved.status
                 await self._notify_text(f"\n[再読み込み結果] ステータス: {detail}\n", "error")
         except Exception as e:
-            await self._notify_error("再読み込みエラー", f"レスポンスの再読み込みに失敗しました:\n{e}")
+            await self._notify_error(
+                "再読み込みエラー", f"レスポンスの再読み込みに失敗しました:\n{translate_api_error(e)}"
+            )
         finally:
             self._active_response_id = None
             self.is_processing = False

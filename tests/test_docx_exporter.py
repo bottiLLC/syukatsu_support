@@ -99,3 +99,60 @@ def test_export_markdown_sanitizes_xml_illegal_control_chars(tmp_path: Path) -> 
     assert result_path.exists()
     doc = docx.Document(str(result_path))
     assert doc.paragraphs[0].text == "先頭テスト文字列末尾"
+
+
+def test_export_markdown_table_edge_cases_code_block_and_h5_h6(tmp_path: Path) -> None:
+    """該当なし行(-)/空行/エスケープパイプ/セル内太字/単独|x|/コードブロック/H5-H6を検証します。"""
+    sample_md = """##### 補足見出し5
+###### 補足見出し6
+
+| 項目 | 前期 | 当期 |
+| --- | --- | --- |
+| - | - | - |
+| | | |
+| **売上高** | A \\| B | 100 |
+
+|絶対値|
+
+```python
+# コメントは見出しにしない
+- 箇条書きにしない
+| a | b |
+```
+"""
+    output_file = tmp_path / "advanced.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    doc = docx.Document(str(result_path))
+
+    assert len(doc.tables) == 1
+    table = doc.tables[0]
+    assert len(table.rows) == 4
+    assert table.cell(1, 0).text == "-"
+    assert table.cell(2, 0).text == ""
+    assert table.cell(3, 0).text == "売上高"
+    assert table.cell(3, 0).paragraphs[0].runs[0].bold is True
+    assert table.cell(3, 1).text == "A | B"
+
+    para_texts = [p.text for p in doc.paragraphs]
+    assert "補足見出し5" in para_texts
+    assert "補足見出し6" in para_texts
+    assert "|絶対値|" in para_texts
+    assert "# コメントは見出しにしない" in para_texts
+
+
+def test_export_markdown_short_table_separator_allowed_while_data_dash_preserved(tmp_path: Path) -> None:
+    """2行目の短いセパレータ (| :-: | -- |) を許容しつつ、3行目以降の | - | - | データ行が保持されることを検証します。"""
+    sample_md = """| 項目 | 値 |
+| :-: | -- |
+| - | - |
+"""
+    output_file = tmp_path / "short_sep.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    doc = docx.Document(str(result_path))
+
+    assert len(doc.tables) == 1
+    table = doc.tables[0]
+    assert len(table.rows) == 2
+    assert table.cell(0, 0).text == "項目"
+    assert table.cell(1, 0).text == "-"
+    assert table.cell(1, 1).text == "-"

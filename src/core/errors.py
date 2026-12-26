@@ -20,7 +20,24 @@ OpenAI API例外およびシステムエラーを検知し、初心者に分か�
 
 from __future__ import annotations
 
+import re
+from typing import Final
+
 import openai
+
+_SECRET_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
+    (re.compile(r"sk-[A-Za-z0-9_-]{10,}"), "[REDACTED_API_KEY]"),
+    (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-+/=]{8,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(api[_-]?key\s*[=:]\s*['\"]?)[A-Za-z0-9._\-]{8,}(['\"]?)"), r"\1[REDACTED]\2"),
+)
+
+
+def mask_secrets(text: str) -> str:
+    """エラーメッセージやログ文字列に含まれる API キーや Bearer トークンを伏字化します。"""
+    masked = text
+    for pattern, replacement in _SECRET_PATTERNS:
+        masked = pattern.sub(replacement, masked)
+    return masked
 
 
 def _extract_error_details(e: Exception) -> tuple[int | None, str | None, str]:
@@ -36,7 +53,7 @@ def _extract_error_details(e: Exception) -> tuple[int | None, str | None, str]:
         if isinstance(err_dict, dict) and not error_code:
             error_code = err_dict.get("code")
 
-    err_str = str(e)
+    err_str = mask_secrets(str(e))
     return status_code, error_code, err_str
 
 
@@ -55,7 +72,7 @@ def translate_api_error(e: Exception) -> str:
     lower_err = err_str.lower()
     code_str = (error_code or "").lower()
 
-    # 1. アプリの多重起動によるロック / ファイル権限エラー (OpenAI APIError は除外)
+    # 1. ファイルアクセス権限・ロックエラー（多重起動含む。OpenAI APIError は除外）
     if not isinstance(e, openai.APIError) and (
         isinstance(e, PermissionError)
         or "winerror 32" in lower_err
@@ -64,9 +81,9 @@ def translate_api_error(e: Exception) -> str:
         or "being used by another process" in lower_err
     ):
         return (
-            "【アプリの多重起動エラー】 (App Lock Error)\n"
-            "■ 原因: SYUKATSU Supportがすでに別のウィンドウまたはバックグラウンドで起動しているため、設定ファイルやデータがロックされています。\n"
-            "■ 対応方法: 他のSYUKATSU Supportの画面をすべて閉じてから、再度起動・操作をお試しください。"
+            "【ファイルアクセス権限・ロックエラー】 (Permission / Lock Error)\n"
+            "■ 原因: アプリの多重起動、他アプリによるファイル使用中（ロック）、または対象フォルダの書き込み・読み取り権限不足によりファイルへアクセスできません。\n"
+            "■ 対応方法: 他のSYUKATSU Supportやファイルを開いているアプリを閉じた上で、アクセス権限のあるフォルダを指定して再度お試しください。"
         )
 
     # 2. タイムアウト
@@ -83,7 +100,7 @@ def translate_api_error(e: Exception) -> str:
 
     # 3. APIキー形式エラー (UnicodeEncodeError / 全角文字混入など、OpenAI APIError は除外)
     if not isinstance(e, openai.APIError) and (
-        isinstance(e, (UnicodeEncodeError, UnicodeError))
+        isinstance(e, UnicodeEncodeError)
         or "ordinal not in range" in lower_err
         or ("ascii" in lower_err and "codec" in lower_err)
     ):
@@ -173,6 +190,17 @@ def translate_api_error(e: Exception) -> str:
         or "insufficient_quota" in code_str
         or "credit_balance_exhausted" in code_str
     ):
+        # 月間利用上限到達（メッセージ内の billing 語句で残高不足へ誤分類されないよう先に判定）
+        if (
+            "organization_usage_limit_exceeded" in code_str
+            or "organization_spend_limit_exceeded" in code_str
+            or "usage_limit_exceeded" in lower_err
+        ):
+            return (
+                "【月間利用上限到達】 (Usage Limit Exceeded: 429)\n"
+                "■ 原因: 組織アカウントに設定されている月間の利用上限額（Usage Limit / Spend Limit）に到達しました。\n"
+                "■ 対応方法: OpenAI管理画面のLimits設定で月間上限額を引き上げるか、翌月1日の上限リセットをお待ちください。"
+            )
         # クレジット残高不足
         if (
             "insufficient_quota" in code_str
@@ -186,17 +214,6 @@ def translate_api_error(e: Exception) -> str:
                 "【クレジット残高不足】 (Insufficient Quota: 429)\n"
                 "■ 原因: OpenAIアカウントの利用枠（クレジット残高）が不足しているか、無料クレジットの有効期限が終了しています。\n"
                 "■ 対応方法: OpenAIプラットフォームの請求管理画面（https://platform.openai.com/settings/organization/billing）にアクセスし、クレジット残高をチャージ（Add to credit balance）してください。"
-            )
-        # 月間利用上限到達
-        if (
-            "organization_usage_limit_exceeded" in code_str
-            or "organization_spend_limit_exceeded" in code_str
-            or "usage_limit_exceeded" in lower_err
-        ):
-            return (
-                "【月間利用上限到達】 (Usage Limit Exceeded: 429)\n"
-                "■ 原因: 組織アカウントに設定されている月間の利用上限額（Usage Limit / Spend Limit）に到達しました。\n"
-                "■ 対応方法: OpenAI管理画面のLimits設定で月間上限額を引き上げるか、翌月1日の上限リセットをお待ちください。"
             )
         # 短期レート制限（TPMおよびRPM）
         return (
@@ -246,7 +263,10 @@ def translate_api_error(e: Exception) -> str:
             "■ 対応方法: 少し時間を置いてから再度送信してください。頻発する場合はネットワーク環境をご確認ください。"
         )
 
-    if status_code == 503 or "service unavailable" in lower_err or "overloaded" in lower_err or "capacity" in lower_err:
+    if status_code == 503 or (
+        isinstance(e, openai.APIError)
+        and ("service unavailable" in lower_err or "overloaded" in lower_err or "capacity" in lower_err)
+    ):
         return (
             "【サーバー過負荷・一時停止】 (Service Unavailable: 503)\n"
             "■ 原因: OpenAIサーバーが現在アクセス集中により過負荷（Overloaded）状態にあるか、システムメンテナンス中です。\n"
