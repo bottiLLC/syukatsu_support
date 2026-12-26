@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import structlog
-from openai import AsyncOpenAI, NotFoundError, OpenAIError
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, NotFoundError, OpenAIError
 from openai.types import FileObject, FilePurpose
 from openai.types.vector_store import VectorStore
 from pydantic import ValidationError
@@ -37,19 +37,17 @@ from src.core.resilience import resilient_api_call
 from src.models import (
     ResponseRequestPayload,
     RetrievedResponse,
+    StreamCancelled,
     StreamError,
     StreamIncomplete,
     StreamResponseCreated,
     StreamResult,
-    StreamStatusNotice,
     StreamTextDelta,
     StreamUsage,
 )
 
 log = structlog.get_logger()
 
-MAX_STREAM_RESUME_ATTEMPTS: Final[int] = 3
-STREAM_RESUME_BACKOFF_SECONDS: Final[float] = 1.5
 _TERMINAL_EVENT_TYPES: Final[frozenset[str]] = frozenset(
     {"response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"}
 )
@@ -145,8 +143,8 @@ class OpenAIClient:
         self.api_key = api_key
 
     def _get_client(self) -> AsyncOpenAI:
-        """非同期 OpenAI クライアントインスタンスを生成して返します。"""
-        return AsyncOpenAI(api_key=self.api_key)
+        """非同期 OpenAI クライアントインスタンスを生成して返します（SDK暗黙リトライを完全無効化）。"""
+        return AsyncOpenAI(api_key=self.api_key, max_retries=0)
 
     # --- Responses API ---
 
@@ -175,9 +173,8 @@ class OpenAIClient:
             log.exception("Unexpected error in stream_analysis", error=str(e))
             yield StreamError(message=f"\n[Unexpected Error] 予期せぬエラーが発生しました: {e}")
 
-    @resilient_api_call()
     async def _create_stream(self, client: AsyncOpenAI, request_params: dict[str, Any]) -> Any:
-        """OpenAI Responses API ストリームを作成します。"""
+        """OpenAI Responses API ストリームを作成します（二重課金防止のため自動リトライ禁止）。"""
         return await client.responses.create(**request_params)
 
     @resilient_api_call()
@@ -217,75 +214,45 @@ class OpenAIClient:
                 yield result
 
     async def _execute_stream(self, request_params: dict[str, Any]) -> AsyncGenerator[StreamResult]:
-        """ストリームイベントを受信・処理し、バックグラウンド時は中断箇所から自動復旧します。"""
+        """ストリームイベントを受信・処理します（自動課金再送は一切行わず、切断時は案内して終了します）。"""
         state: dict[str, Any] = {
             "response_id": None,
             "last_seq": None,
             "terminal_seen": False,
         }
-        is_background = bool(request_params.get("background", False))
 
         try:
             async with self._get_client() as client:
                 stream = await self._create_stream(client, request_params)
-                try:
-                    async for result in self._consume_stream(stream, state=state):
-                        yield result
-                except (OpenAIError, Exception) as stream_err:
-                    if is_background and state["response_id"] is not None and not state["terminal_seen"]:
-                        log.warning(
-                            "Background stream interrupted; attempting zero-cost resume",
-                            response_id=state["response_id"],
-                            last_seq=state["last_seq"],
-                            error=str(stream_err),
-                        )
-                    else:
-                        raise
-
-                if is_background and state["response_id"] is not None and not state["terminal_seen"]:
-                    response_id: str = state["response_id"]
-                    for attempt in range(1, MAX_STREAM_RESUME_ATTEMPTS + 1):
-                        yield StreamStatusNotice(
-                            message=(
-                                "\n[通信復旧] ストリーム接続が中断されたため、"
-                                f"続きを追加課金なしで再接続しています ({attempt}/{MAX_STREAM_RESUME_ATTEMPTS})...\n"
-                            )
-                        )
-                        await asyncio.sleep(STREAM_RESUME_BACKOFF_SECONDS * attempt)
-                        try:
-                            resumed = await self._resume_stream(
-                                client,
-                                response_id,
-                                starting_after=state["last_seq"],
-                            )
-                            async for result in self._consume_stream(resumed, state=state):
-                                yield result
-                            if state["terminal_seen"]:
-                                break
-                        except Exception as resume_err:
-                            log.warning(
-                                "Stream resume attempt failed",
-                                response_id=response_id,
-                                attempt=attempt,
-                                last_seq=state["last_seq"],
-                                error=str(resume_err),
-                            )
-                    if not state["terminal_seen"]:
-                        yield StreamStatusNotice(
-                            message=(
-                                "\n[通信中断] 受信が完了しませんでした。"
-                                "「再読み込み 🔄」ボタンから追加課金なしで最新の結果を取得できます。\n"
-                            )
-                        )
-
-        except OpenAIError as e:
-            msg = translate_api_error(e)
-            yield StreamError(message=f"\n{msg}")
+                async for result in self._consume_stream(stream, state=state):
+                    yield result
+                if state["response_id"] is not None and not state["terminal_seen"]:
+                    yield StreamError(
+                        message="\n通信が切断されました。追加課金なしで結果を取得するには『再読み込み 🔄』を押してください。\n"
+                    )
         except ValidationError as e:
             yield StreamError(message=f"\n【バリデーションエラー】 リクエスト形式が不正です: {e}")
         except Exception as e:
-            msg = translate_api_error(e)
-            yield StreamError(message=f"\n{msg}")
+            if state["response_id"] is not None and not state["terminal_seen"]:
+                log.warning(
+                    "Stream interrupted after response creation; prompting zero-cost reload",
+                    response_id=state["response_id"],
+                    last_seq=state["last_seq"],
+                    error=str(e),
+                )
+                yield StreamError(
+                    message="\n通信が切断されました。追加課金なしで結果を取得するには『再読み込み 🔄』を押してください。\n"
+                )
+            else:
+                msg = translate_api_error(e)
+                if isinstance(
+                    e, (APIConnectionError, APITimeoutError, ConnectionError, TimeoutError, OSError)
+                ) or not isinstance(e, OpenAIError):
+                    yield StreamError(
+                        message=f"\n通信が切断されました。二重課金を防ぐため自動再試行は行いません。\n{msg}"
+                    )
+                else:
+                    yield StreamError(message=f"\n{msg}\n（二重課金を防ぐため自動再試行は行いません。）")
 
     async def retrieve_response(self, response_id: str) -> RetrievedResponse:
         """サーバー保存済みのレスポンスを無課金で再取得します。"""
@@ -365,13 +332,17 @@ class OpenAIClient:
 
         elif event_type == "response.completed":
             response_obj = getattr(event, "response", None)
-            return _extract_usage(response_obj)
+            return _extract_usage(response_obj) or StreamUsage()
 
         elif event_type == "response.incomplete":
             response_obj = getattr(event, "response", None)
             incomplete_details = _get_field(response_obj, "incomplete_details")
             reason = _get_field(incomplete_details, "reason")
-            return StreamIncomplete(reason=str(reason) if reason else None)
+            usage = _extract_usage(response_obj)
+            return StreamIncomplete(reason=str(reason) if reason else None, usage=usage)
+
+        elif event_type == "response.cancelled":
+            return StreamCancelled(reason="cancelled")
 
         elif event_type == "response.failed":
             response_obj = getattr(event, "response", None)

@@ -82,6 +82,7 @@ class SyukatsuSupportApp:
 
         self.chat_list = ft.ListView(expand=True, spacing=10, auto_scroll=True)
         self.current_ai_message: ft.Markdown | None = None
+        self.last_ai_message: ft.Markdown | None = None
         self.current_ai_text: str = ""
 
         self._build_ui()
@@ -310,7 +311,10 @@ class SyukatsuSupportApp:
         self.send_btn.disabled = is_proc
         self.stop_btn.disabled = not is_proc
         self.simple_stop_btn.disabled = not is_proc
-        has_resp_id = bool(self.state.config.last_response_id and self.state.config.last_response_id != "None")
+        has_resp_id = bool(
+            self.state.reloadable_response_id
+            or (self.state.config.last_response_id and self.state.config.last_response_id != "None")
+        )
         self.reload_btn.disabled = is_proc or not has_resp_id
         self.simple_reload_btn.disabled = is_proc or not has_resp_id
         self.input_field.disabled = is_proc
@@ -336,11 +340,11 @@ class SyukatsuSupportApp:
             else ["max", "xhigh", "high", "medium", "low"]
         )
         self.reasoning_combo.options = [ft.dropdown.Option(o) for o in reasoning_opts]
-        self.reasoning_combo.value = (
-            self.state.config.reasoning_effort
-            if self.state.config.reasoning_effort in reasoning_opts
-            else AppConfigDefaults.DEFAULT_REASONING
-        )
+        if self.state.config.reasoning_effort in reasoning_opts:
+            self.reasoning_combo.value = self.state.config.reasoning_effort
+        else:
+            self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
+            self.state.config.reasoning_effort = AppConfigDefaults.DEFAULT_REASONING
 
         self.method_radio.value = self.state.config.analysis_method
         self.use_file_search_cb.value = self.state.config.use_file_search
@@ -384,19 +388,23 @@ class SyukatsuSupportApp:
             else:
                 self.current_ai_text += text
 
+            self.last_ai_message = self.current_ai_message
             self.current_ai_message.value = self._render_ai_markdown(self.current_ai_text)
         elif tag == "ai_replace":
-            self.current_ai_text = text
-            if not self.current_ai_message:
+            target = self.current_ai_message or self.last_ai_message
+            if target is None:
                 ai_msg = ft.Markdown(
                     value="",
                     selectable=True,
                     extension_set=ft.MarkdownExtensionSet.GITHUB_WEB,
                     md_style_sheet=create_ai_markdown_style(),
                 )
-                self.current_ai_message = ai_msg
                 self.chat_list.controls.append(ai_msg)
-            self.current_ai_message.value = self._render_ai_markdown(self.current_ai_text)
+                target = ai_msg
+            self.current_ai_message = target
+            self.last_ai_message = target
+            self.current_ai_text = text
+            target.value = self._render_ai_markdown(self.current_ai_text)
         elif tag == "status":
             self.chat_list.controls.append(ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True))
         elif tag == "error":
@@ -412,6 +420,7 @@ class SyukatsuSupportApp:
         """チャットログの表示をクリアします。"""
         self.chat_list.controls.clear()
         self.current_ai_message = None
+        self.last_ai_message = None
         self.current_ai_text = ""
         self.page.update()
 
@@ -475,38 +484,39 @@ class SyukatsuSupportApp:
         """ドロップダウン変更時に設定を State へ同期・保存します。"""
         await self._sync_to_state()
 
+    @staticmethod
+    def _reasoning_options_for(model: str) -> list[str]:
+        """モデルに応じた推論強度選択肢リストを返します。"""
+        if supports_reasoning_none(model):
+            return ["max", "xhigh", "high", "medium", "low", "none"]
+        return ["max", "xhigh", "high", "medium", "low"]
+
     async def _on_model_change(self, _e: ft.Event[ft.Dropdown]) -> None:
         """モデル変更イベントを処理し、推論強度選択肢の動的切替および高額モデル選択時の警告を行います。"""
+        prev_model = self.state.config.model
+        prev_effort = self.state.config.reasoning_effort
         selected_model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
-
-        if supports_reasoning_none(selected_model):
-            opts = ["max", "xhigh", "high", "medium", "low", "none"]
-        else:
-            opts = ["max", "xhigh", "high", "medium", "low"]
-            if self.reasoning_combo.value == "none":
-                self.reasoning_combo.value = "medium"
-                self.state.config.reasoning_effort = "medium"
-
-        self.reasoning_combo.options = [ft.dropdown.Option(o) for o in opts]
-        if self.reasoning_combo.value not in opts:
-            self.reasoning_combo.value = opts[0]
-            self.state.config.reasoning_effort = cast(ReasoningEffort, opts[0])
 
         if selected_model in HIGH_COST_MODELS:
 
             def confirm_change() -> None:
+                opts = self._reasoning_options_for(selected_model)
+                self.reasoning_combo.options = [ft.dropdown.Option(o) for o in opts]
+                if self.reasoning_combo.value not in opts:
+                    self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
+                if selected_model != prev_model:
+                    self.state.reset_conversation_chain()
                 self.page.run_task(self._sync_to_state)
+                self.page.update()
 
             def cancel_change() -> None:
-                self.model_combo.value = AppConfigDefaults.DEFAULT_MODEL
-                self.reasoning_combo.options = [
-                    ft.dropdown.Option(o) for o in ["max", "xhigh", "high", "medium", "low"]
-                ]
-                if self.reasoning_combo.value == "none":
-                    self.reasoning_combo.value = "medium"
-                    self.state.config.reasoning_effort = "medium"
-                self.state.config.model = AppConfigDefaults.DEFAULT_MODEL
-                self.state.save_config()
+                self.model_combo.value = prev_model
+                prev_opts = self._reasoning_options_for(prev_model)
+                self.reasoning_combo.options = [ft.dropdown.Option(o) for o in prev_opts]
+                self.reasoning_combo.value = prev_effort
+                self.state.config.model = prev_model
+                self.state.config.reasoning_effort = prev_effort
+                self.page.update()
 
             open_high_cost_model_dialog(
                 self.page,
@@ -517,24 +527,29 @@ class SyukatsuSupportApp:
             self.page.update()
             return
 
+        opts = self._reasoning_options_for(selected_model)
+        self.reasoning_combo.options = [ft.dropdown.Option(o) for o in opts]
+        if self.reasoning_combo.value not in opts:
+            self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
+        if selected_model != prev_model:
+            self.state.reset_conversation_chain()
+
         await self._sync_to_state()
         self.page.update()
 
     async def _sync_to_state(self) -> None:
         """UIコンポーネントの入力値を State へ同期します。"""
-        self.state.config.model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
+        prev_model = self.state.config.model
+        new_model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
+        if new_model != prev_model:
+            self.state.reset_conversation_chain()
+        self.state.config.model = new_model
         raw_effort = self.reasoning_combo.value or AppConfigDefaults.DEFAULT_REASONING
-        valid_efforts = (
-            ["max", "xhigh", "high", "medium", "low", "none"]
-            if supports_reasoning_none(self.state.config.model)
-            else ["max", "xhigh", "high", "medium", "low"]
-        )
+        valid_efforts = self._reasoning_options_for(self.state.config.model)
         if raw_effort in valid_efforts:
             self.state.config.reasoning_effort = cast(ReasoningEffort, raw_effort)
         else:
-            self.state.config.reasoning_effort = (
-                "medium" if raw_effort == "none" else AppConfigDefaults.DEFAULT_REASONING
-            )
+            self.state.config.reasoning_effort = AppConfigDefaults.DEFAULT_REASONING
         self.state.config.system_prompt_mode = self.mode_combo.value or MODE_FINANCIAL
         self.state.config.use_file_search = self.use_file_search_cb.value or False
         self.state.config.current_vector_store_id = self.vs_combo.value

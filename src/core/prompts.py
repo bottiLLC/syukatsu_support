@@ -48,42 +48,47 @@ class PromptManager:
         Args:
             filepath: システムプロンプト定義ファイルの相対パス
         """
-        primary_path = get_resource_path(filepath)
-        fallback_path = get_resource_path("system_prompts.json")
-
-        if primary_path.exists():
-            self.filepath: Path = primary_path
-        elif fallback_path.exists():
-            self.filepath = fallback_path
-        else:
-            self.filepath = primary_path
-
+        self._primary_path: Path = get_resource_path(filepath)
+        self._fallback_path: Path = get_resource_path("system_prompts.json")
+        self.filepath: Path = self._primary_path
+        self.load_error: str | None = None
         self._prompts: dict[str, str] = {}
         self._load()
 
     def _load(self) -> None:
         """設定ファイルからプロンプトを読み込み、旧キーがあれば透過的に正規化します。"""
-        if self.filepath.exists():
+        candidates = [self._primary_path]
+        if self._fallback_path != self._primary_path:
+            candidates.append(self._fallback_path)
+
+        for candidate in candidates:
+            if not candidate.exists():
+                log.warning("Prompt JSON file not found", path=str(candidate))
+                continue
             try:
-                with self.filepath.open("r", encoding="utf-8") as f:
+                with candidate.open("r", encoding="utf-8") as f:
                     raw_prompts: Any = json.load(f)
                 if not isinstance(raw_prompts, dict):
-                    log.error("Prompt JSON root must be an object", path=str(self.filepath))
-                else:
-                    migrated: dict[str, str] = {}
-                    for k, v in raw_prompts.items():
-                        norm_k = LEGACY_MODE_MAPPING.get(str(k), str(k))
-                        migrated[norm_k] = str(v)
-                    self._prompts = migrated
-                    return
+                    log.error("Prompt JSON root must be an object", path=str(candidate))
+                    continue
+                migrated: dict[str, str] = {}
+                for k, v in raw_prompts.items():
+                    norm_k = LEGACY_MODE_MAPPING.get(str(k), str(k))
+                    migrated[norm_k] = str(v)
+                self.filepath = candidate
+                self._prompts = migrated
+                self.load_error = None
+                return
             except (OSError, json.JSONDecodeError) as e:
-                log.error("Failed to read prompt JSON", error=str(e), path=str(self.filepath))
-        else:
-            log.warning("Prompt JSON file not found", path=str(self.filepath))
+                log.error("Failed to read prompt JSON", error=str(e), path=str(candidate))
 
-        # 本番ファイルが存在しない場合の最小限のフェイルセーフ
+        # 全ての候補ファイルが破損または不在の場合、誤課金を防ぐためエラー文言は送信せず空文字を保持
+        self.load_error = (
+            "システムプロンプト定義ファイル (system_prompts.json) の読み込みに失敗しました。"
+            "ファイルが破損しているか存在しません。"
+        )
         self._prompts = {
-            MODE_FINANCIAL: "Prompt configuration file not found.",
+            MODE_FINANCIAL: "",
             MODE_NO_PROMPT: "",
         }
 

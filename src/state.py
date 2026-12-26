@@ -16,7 +16,7 @@ import structlog
 from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
-from src.core.prompts import SHARED_BASE_PROMPT, PromptManager
+from src.core.prompts import MODE_NO_PROMPT, SHARED_BASE_PROMPT, PromptManager
 from src.infrastructure.openai_client import OpenAIClient
 from src.infrastructure.security import ConfigManager
 from src.models import (
@@ -30,6 +30,7 @@ from src.models import (
     PromptCacheOptions,
     ReasoningOptions,
     ResponseRequestPayload,
+    StreamCancelled,
     StreamError,
     StreamIncomplete,
     StreamResponseCreated,
@@ -39,6 +40,7 @@ from src.models import (
     UserConfig,
     ViewMode,
     supports_explicit_prompt_cache,
+    supports_reasoning_none,
 )
 
 log = structlog.get_logger()
@@ -168,6 +170,11 @@ class AppState:
         self._last_sent_developer_prompt: str | None = None
         self._sent_file_ids: set[str] = set()
         self._active_response_id: str | None = None
+        self.reloadable_response_id: str | None = None
+        self.reloadable_response_model: str | None = None
+        self._pending_developer_prompt: str | None = None
+        self._pending_file_id: str | None = None
+        self._cancel_dispatched: bool = False
 
         # --- Prompt Management ---
         self.prompt_manager: PromptManager = PromptManager()
@@ -255,17 +262,26 @@ class AppState:
 
         if cleaned_key != self.config.api_key:
             self._uploaded_file_cache.clear()
-            self._sent_file_ids.clear()
-            self._last_sent_developer_prompt = None
+            self.reset_conversation_chain()
             self._active_response_id = None
-            self.config.last_response_id = None
-            self.config.last_response_model = None
         self.config.api_key = cleaned_key
         self.save_config()
         self.init_client()
         await self._notify()
         if not silent:
             await self._notify_info("設定完了", "APIキーを登録し保存しました。")
+
+    def reset_conversation_chain(self, *, clear_reloadable: bool = True) -> None:
+        """会話継続用のチェーン状態（および任意で再読み込み用ID）をリセットします。"""
+        self.config.last_response_id = None
+        self.config.last_response_model = None
+        self._last_sent_developer_prompt = None
+        self._sent_file_ids.clear()
+        self._pending_developer_prompt = None
+        self._pending_file_id = None
+        if clear_reloadable:
+            self.reloadable_response_id = None
+            self.reloadable_response_model = None
 
     def get_system_prompt(self, mode_name: str) -> str:
         """指定された分析モードのシステムプロンプトを取得します。"""
@@ -294,6 +310,8 @@ class AppState:
     async def set_active_pdf(self, path: str | None) -> None:
         """分析対象の有価証券報告書 (PDF) のパスを設定・保存します。"""
         if path is None:
+            if self.config.active_pdf_path is not None:
+                self.reset_conversation_chain()
             self.config.active_pdf_path = None
             self.save_config()
             await self._notify()
@@ -316,12 +334,16 @@ class AppState:
             )
             return
 
+        if path != self.config.active_pdf_path:
+            self.reset_conversation_chain()
         self.config.active_pdf_path = path
         self.save_config()
         await self._notify()
 
     async def set_analysis_method(self, method: AnalysisMethod) -> None:
         """分析方式（直接分析またはRAG）を切り替えて設定を保存します。"""
+        if method != self.config.analysis_method:
+            self.reset_conversation_chain()
         self.config.analysis_method = method
         self.config.use_file_search = method == AnalysisMethod.RAG
         self.save_config()
@@ -331,11 +353,8 @@ class AppState:
         """会話コンテキストIDおよびログ表示を消去して初期状態に復帰します。"""
         if self.is_processing:
             return
-        self.config.last_response_id = None
-        self.config.last_response_model = None
+        self.reset_conversation_chain()
         self._active_response_id = None
-        self._last_sent_developer_prompt = None
-        self._sent_file_ids.clear()
         self.save_config()
         self.cost_info = "Cost: $0.00000"
         self.status_message = "コンテキストを消去しました。"
@@ -347,7 +366,8 @@ class AppState:
 
     async def cancel_generation(self) -> None:
         """実行中の分析ストリーミング処理を中断し、バックグラウンド生成をキャンセルします。"""
-        if self.is_processing:
+        if self.is_processing and not self._cancel_dispatched:
+            self._cancel_dispatched = True
             self.cancel_event.set()
             await self._notify_text("\n[SYSTEM] ユーザーによって中断されました。\n", "error")
             if self.client and self._active_response_id:
@@ -356,6 +376,10 @@ class AppState:
     async def handle_preset_submit(self, mode_name: str) -> None:
         """シンプルモードのプリセットボタンからワンクリックで定型分析を実行します。"""
         if self.is_processing:
+            return
+
+        if self.prompt_manager.load_error:
+            await self._notify_error("プロンプト読み込みエラー", self.prompt_manager.load_error)
             return
 
         if not self.config.active_pdf_path:
@@ -401,6 +425,21 @@ class AppState:
             )
             return
 
+        if (
+            self.prompt_manager.load_error
+            and not system_prompt.strip()
+            and self.config.system_prompt_mode != MODE_NO_PROMPT
+        ):
+            await self._notify_error("プロンプト読み込みエラー", self.prompt_manager.load_error)
+            return
+
+        if self.config.reasoning_effort == "none" and not supports_reasoning_none(self.config.model):
+            await self._notify_error(
+                "設定エラー",
+                f"{self.config.model} では推論強度「none」は使用できません。",
+            )
+            return
+
         # 1. ツール構成 (RAG または直接分析)
         tools: list[Any] | None = None
         vs_id: str | None = None
@@ -418,6 +457,8 @@ class AppState:
         # 2. リクエスト入力の構築 (PDF直接添付またはテキスト、developerロール最適化)
         prev_id = self.config.last_response_id if self.config.last_response_id != "None" else None
         file_id: str | None = None
+        pdf_path: Path | None = None
+        cache_key: tuple[str, int, int] | None = None
 
         if not use_rag and self.config.active_pdf_path:
             pdf_path = Path(self.config.active_pdf_path)
@@ -428,12 +469,16 @@ class AppState:
                 )
                 return
 
-            # ファイルアップロードまたはキャッシュから file_id を取得
             pdf_stat = pdf_path.stat()
             cache_key = (str(pdf_path.resolve()), pdf_stat.st_mtime_ns, pdf_stat.st_size)
             file_id = self._uploaded_file_cache.get(cache_key)
-            if not file_id:
-                self.is_processing = True
+
+        self.cancel_event.clear()
+        self._cancel_dispatched = False
+        self.is_processing = True
+        self._active_response_id = None
+        try:
+            if pdf_path is not None and cache_key is not None and not file_id:
                 self.status_message = "有報PDFをアップロード中..."
                 await self._notify()
                 try:
@@ -444,102 +489,128 @@ class AppState:
                     await self._notify_error(
                         "PDFアップロード失敗", f"OpenAIへのファイルアップロードに失敗しました:\n{e}"
                     )
-                    self.is_processing = False
                     self.status_message = "エラー発生"
-                    await self._notify()
                     return
 
-        explicit_cache = supports_explicit_prompt_cache(self.config.model)
-        req_input, sent_developer_prompt, attached_file_id = build_input_messages(
-            user_input,
-            system_prompt,
-            prev_response_id=prev_id,
-            last_sent_developer_prompt=self._last_sent_developer_prompt,
-            file_id=file_id,
-            sent_file_ids=frozenset(self._sent_file_ids),
-            enable_explicit_cache_breakpoint=explicit_cache,
-        )
+                if self.cancel_event.is_set():
+                    return
 
-        if file_id:
-            prompt_cache_key = f"syukatsu:pdf:{file_id}"
-        elif use_rag and vs_id:
-            prompt_cache_key = f"syukatsu:rag:{vs_id}"
-        else:
-            prompt_cache_key = "syukatsu:chat"
-
-        self.is_processing = True
-        self.status_message = f"{self.config.model} ({self.config.reasoning_effort}) で分析中..."
-        self.cancel_event.clear()
-        await self._notify()
-
-        if show_user_prompt:
-            timestamp = datetime.now(UTC).astimezone().strftime("%H:%M")
-            await self._notify_text(f"\n[USER] {timestamp}\n{user_input}\n", "user")
-
-        try:
-            max_output_tokens = calculate_max_output_tokens(self.config.model)
-            payload = ResponseRequestPayload(
-                model=self.config.model,
-                input=req_input,
-                reasoning=ReasoningOptions(effort=self.config.reasoning_effort),
-                previous_response_id=prev_id,
-                prompt_cache_key=prompt_cache_key,
-                prompt_cache_options=PromptCacheOptions(mode="implicit", ttl="30m") if explicit_cache else None,
-                tools=tools,
-                background=True,
-                stream=True,
-                max_output_tokens=max_output_tokens,
+            explicit_cache = supports_explicit_prompt_cache(self.config.model)
+            req_input, sent_developer_prompt, attached_file_id = build_input_messages(
+                user_input,
+                system_prompt,
+                prev_response_id=prev_id,
+                last_sent_developer_prompt=self._last_sent_developer_prompt,
+                file_id=file_id,
+                sent_file_ids=frozenset(self._sent_file_ids),
+                enable_explicit_cache_breakpoint=explicit_cache,
             )
-        except Exception as e:
-            await self._notify_error("設定エラー", f"不正な設定値です: {e}")
-            self.is_processing = False
-            self.status_message = "エラー発生"
-            await self._notify()
-            return
 
-        if self.llm_usecase:
-            self._active_response_id = None
+            if file_id:
+                prompt_cache_key = f"syukatsu:pdf:{file_id}"
+            elif use_rag and vs_id:
+                prompt_cache_key = f"syukatsu:rag:{vs_id}"
+            else:
+                prompt_cache_key = "syukatsu:chat"
+
+            self.status_message = f"{self.config.model} ({self.config.reasoning_effort}) で分析中..."
+            await self._notify()
+
             try:
-                stream = self.llm_usecase.execute_analysis_stream(payload, self.cancel_event)
-                async for event in stream:
-                    if isinstance(event, StreamTextDelta):
-                        await self._notify_text(event.delta, "ai")
-                    elif isinstance(event, StreamStatusNotice):
-                        await self._notify_text(event.message, "status")
-                    elif isinstance(event, StreamResponseCreated):
-                        self._active_response_id = event.response_id
-                        self.config.last_response_id = event.response_id
-                        self.config.last_response_model = self.config.model
-                        self.save_config()
-                        if sent_developer_prompt is not None:
-                            self._last_sent_developer_prompt = sent_developer_prompt
-                        if attached_file_id is not None:
-                            self._sent_file_ids.add(attached_file_id)
-                        await self._notify()
-                    elif isinstance(event, StreamIncomplete):
-                        reason_label = event.reason or "不明"
-                        await self._notify_text(
-                            f"\n[注意] 出力が途中で終了しました（理由: {reason_label}）。\n",
-                            "error",
-                        )
-                    elif isinstance(event, StreamUsage):
-                        self.cost_info = CostCalculator.calculate(self.config.model, event)
+                max_output_tokens = calculate_max_output_tokens(self.config.model)
+                payload = ResponseRequestPayload(
+                    model=self.config.model,
+                    input=req_input,
+                    reasoning=ReasoningOptions(effort=self.config.reasoning_effort),
+                    previous_response_id=prev_id,
+                    prompt_cache_key=prompt_cache_key,
+                    # Turn 1 の明示的 prompt_cache_breakpoint と Turn 2 以降の自動キャッシュを両立させる
+                    # 意図的なハイブリッド設定（mode="explicit" は自動キャッシュを無効化するため変更禁止）
+                    prompt_cache_options=PromptCacheOptions(mode="implicit", ttl="30m") if explicit_cache else None,
+                    tools=tools,
+                    background=True,
+                    stream=True,
+                    max_output_tokens=max_output_tokens,
+                )
+            except Exception as e:
+                await self._notify_error("設定エラー", f"不正な設定値です: {e}")
+                self.status_message = "エラー発生"
+                return
+
+            if show_user_prompt:
+                timestamp = datetime.now(UTC).astimezone().strftime("%H:%M")
+                await self._notify_text(f"\n[USER] {timestamp}\n{user_input}\n", "user")
+
+            if not self.llm_usecase:
+                return
+
+            prev_last_id = self.config.last_response_id
+            prev_last_model = self.config.last_response_model
+            prev_dev = self._last_sent_developer_prompt
+            prev_files = set(self._sent_file_ids)
+            created_response_id: str | None = None
+            completed = False
+
+            stream = self.llm_usecase.execute_analysis_stream(payload, self.cancel_event)
+            async for event in stream:
+                if isinstance(event, StreamTextDelta):
+                    await self._notify_text(event.delta, "ai")
+                elif isinstance(event, StreamStatusNotice):
+                    await self._notify_text(event.message, "status")
+                elif isinstance(event, StreamResponseCreated):
+                    self._active_response_id = event.response_id
+                    created_response_id = event.response_id
+                    self.reloadable_response_id = event.response_id
+                    self.reloadable_response_model = self.config.model
+                    self._pending_developer_prompt = sent_developer_prompt
+                    self._pending_file_id = attached_file_id
+                    await self._notify()
+                elif isinstance(event, StreamUsage):
+                    completed = True
+                    self.config.last_response_id = created_response_id or self.reloadable_response_id
+                    self.config.last_response_model = self.config.model
+                    if sent_developer_prompt is not None:
+                        self._last_sent_developer_prompt = sent_developer_prompt
+                    if attached_file_id is not None:
+                        self._sent_file_ids.add(attached_file_id)
+                    self._pending_developer_prompt = None
+                    self._pending_file_id = None
+                    self.save_config()
+                    self.cost_info = CostCalculator.calculate(self.config.model, event)
+                    await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
+                    await self._notify()
+                elif isinstance(event, StreamIncomplete):
+                    if event.usage is not None:
+                        self.cost_info = CostCalculator.calculate(self.config.model, event.usage)
                         await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
-                        await self._notify()
-                    elif isinstance(event, StreamError):
-                        if "_REASONING_EFFORT_ERROR_" in event.message:
-                            err_msg = (
-                                f"{self.config.model} では推論強度「{self.config.reasoning_effort}」は使用できません。"
-                            )
-                            await self._notify_error("設定エラー", err_msg)
-                            await self._notify_text(f"\n[エラー] {err_msg}\n", "error")
-                        else:
-                            await self._notify_text(event.message, "error")
-            finally:
-                self._active_response_id = None
-                self.is_processing = False
-                self.status_message = "待機中"
-                await self._notify()
+                    reason_label = event.reason or "不明"
+                    await self._notify_text(
+                        f"\n[注意] 出力が途中で終了しました（理由: {reason_label}）。\n",
+                        "error",
+                    )
+                elif isinstance(event, StreamCancelled):
+                    await self._notify_text(
+                        "\n[キャンセル] サーバー側で生成がキャンセルされました。\n",
+                        "error",
+                    )
+                elif isinstance(event, StreamError):
+                    await self._notify_text(event.message, "error")
+
+            if not completed:
+                self.config.last_response_id = prev_last_id
+                self.config.last_response_model = prev_last_model
+                self._last_sent_developer_prompt = prev_dev
+                self._sent_file_ids = prev_files
+                if self.cancel_event.is_set():
+                    self.reloadable_response_id = None
+                    self.reloadable_response_model = None
+                    self._pending_developer_prompt = None
+                    self._pending_file_id = None
+        finally:
+            self._active_response_id = None
+            self.is_processing = False
+            self.status_message = "待機中"
+            await self._notify()
 
     async def reload_last_response(self) -> None:
         """直前のレスポンスIDを用いてサーバー保存済みの結果を追加課金なしで再取得・再開します。"""
@@ -553,8 +624,10 @@ class AppState:
             )
             return
 
-        response_id = self.config.last_response_id
-        if not response_id or response_id == "None":
+        response_id = self.reloadable_response_id or (
+            self.config.last_response_id if self.config.last_response_id != "None" else None
+        )
+        if not response_id:
             await self._notify_info("再読み込み不可", "再読み込み可能な前回のレスポンスIDがありません。")
             return
 
@@ -562,17 +635,30 @@ class AppState:
         self._active_response_id = response_id
         self.status_message = "直前の回答を再読み込み中（追加課金なし）..."
         self.cancel_event.clear()
+        self._cancel_dispatched = False
         await self._notify()
+
+        def _commit_reloaded_chain(model_name: str) -> None:
+            self.config.last_response_id = response_id
+            self.config.last_response_model = model_name
+            if self._pending_developer_prompt is not None:
+                self._last_sent_developer_prompt = self._pending_developer_prompt
+            if self._pending_file_id is not None:
+                self._sent_file_ids.add(self._pending_file_id)
+            self._pending_developer_prompt = None
+            self._pending_file_id = None
+            self.save_config()
 
         try:
             retrieved = await self.llm_usecase.retrieve_response(response_id)
-            model_for_cost = self.config.last_response_model or self.config.model
+            model_for_cost = self.reloadable_response_model or self.config.last_response_model or self.config.model
 
             if retrieved.status == "completed":
                 await self._notify_text(retrieved.output_text, "ai_replace")
                 if retrieved.usage:
                     self.cost_info = CostCalculator.calculate(model_for_cost, retrieved.usage)
                     await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
+                _commit_reloaded_chain(model_for_cost)
                 await self._notify_text(
                     "\n[再読み込み完了] サーバー保存済みの回答を追加課金なしで復元しました。\n",
                     "info",
@@ -592,13 +678,22 @@ class AppState:
                     elif isinstance(event, StreamStatusNotice):
                         await self._notify_text(event.message, "status")
                     elif isinstance(event, StreamIncomplete):
+                        if event.usage is not None:
+                            self.cost_info = CostCalculator.calculate(model_for_cost, event.usage)
+                            await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                         reason_label = event.reason or "不明"
                         await self._notify_text(
                             f"\n[注意] 出力が途中で終了しました（理由: {reason_label}）。\n",
                             "error",
                         )
+                    elif isinstance(event, StreamCancelled):
+                        await self._notify_text(
+                            "\n[キャンセル] サーバー側で生成がキャンセルされました。\n",
+                            "error",
+                        )
                     elif isinstance(event, StreamUsage):
                         self.cost_info = CostCalculator.calculate(model_for_cost, event)
+                        _commit_reloaded_chain(model_for_cost)
                         await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                         await self._notify()
                     elif isinstance(event, StreamError):
@@ -606,6 +701,9 @@ class AppState:
             elif retrieved.status == "incomplete":
                 if retrieved.output_text:
                     await self._notify_text(retrieved.output_text, "ai_replace")
+                if retrieved.usage:
+                    self.cost_info = CostCalculator.calculate(model_for_cost, retrieved.usage)
+                    await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                 reason = retrieved.incomplete_reason or "不明"
                 await self._notify_text(
                     f"\n[注意] サーバー側の生成は途中で終了しています（理由: {reason}）。\n",

@@ -133,3 +133,105 @@ def test_config_manager_load_preserves_api_key_on_validation_error(
 
     loaded = ConfigManager.load()
     assert loaded.api_key == "sk-proj-env-preserved"
+
+
+def test_config_manager_load_normalizes_mode_resets_model_and_moves_corrupt_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ConfigManager.load() が MODE_FINANCIAL 統一・last_response_model 初期化・破損 config.json の退避を行うことを検証します。"""
+    from src.core.prompts import MODE_FINANCIAL
+
+    target_data = tmp_path / "data"
+    target_data.mkdir(parents=True, exist_ok=True)
+    config_file = target_data / "config.json"
+    config_file.write_text("{corrupt", encoding="utf-8")
+
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", config_file)
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    loaded = ConfigManager.load()
+    assert loaded.system_prompt_mode == MODE_FINANCIAL
+    assert loaded.last_response_model is None
+    assert (target_data / "config.json.corrupt").is_file()
+    assert not config_file.exists()
+
+
+@pytest.mark.parametrize("stored_version", [None, "2.4.0"])
+def test_config_manager_migrates_old_version_preserving_only_api_key(
+    stored_version: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """旧バージョン（app_version 欠損または旧番号）の config.json は API キーのみ引き継ぎ他項目を初期化・再保存することを検証します。"""
+    import json
+
+    from src import APP_VERSION
+    from src.models import AnalysisMethod
+
+    target_data = tmp_path / "data"
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", target_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    ensure_storage_initialized()
+    payload: dict[str, object] = {
+        "encrypted_api_key": SecurityManager.encrypt("sk-proj-keep-me"),
+        "active_pdf_path": "C:/old/report.pdf",
+        "analysis_method": "rag",
+        "current_vector_store_id": "vs_old_store",
+        "use_file_search": True,
+    }
+    if stored_version is not None:
+        payload["app_version"] = stored_version
+    (target_data / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = ConfigManager.load()
+    assert loaded.app_version == APP_VERSION
+    assert loaded.api_key == "sk-proj-keep-me"
+    assert loaded.active_pdf_path is None
+    assert loaded.analysis_method == AnalysisMethod.DIRECT
+    assert loaded.current_vector_store_id is None
+    assert loaded.use_file_search is False
+
+    resaved = json.loads((target_data / "config.json").read_text(encoding="utf-8"))
+    assert resaved["app_version"] == APP_VERSION
+    assert resaved["active_pdf_path"] is None
+    assert resaved["current_vector_store_id"] is None
+    assert resaved["use_file_search"] is False
+
+
+def test_config_manager_same_version_keeps_existing_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """同一 app_version の config.json 読み込み時は既存の RAG/PDF 設定が維持されることを検証します。"""
+    from src import APP_VERSION
+    from src.models import AnalysisMethod
+
+    target_data = tmp_path / "data"
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", target_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    ConfigManager.save(
+        UserConfig(
+            app_version=APP_VERSION,
+            api_key="sk-proj-same-ver",
+            active_pdf_path="C:/current/report.pdf",
+            analysis_method=AnalysisMethod.RAG,
+            current_vector_store_id="vs_keep_me",
+            use_file_search=True,
+        )
+    )
+
+    loaded = ConfigManager.load()
+    assert loaded.app_version == APP_VERSION
+    assert loaded.api_key == "sk-proj-same-ver"
+    assert loaded.active_pdf_path == "C:/current/report.pdf"
+    assert loaded.analysis_method == AnalysisMethod.RAG
+    assert loaded.current_vector_store_id == "vs_keep_me"
+    assert loaded.use_file_search is True

@@ -119,9 +119,27 @@ def test_legacy_mode_mapping_backward_compatibility() -> None:
 
 
 def test_prompt_manager_non_dict_json_falls_back(tmp_path: Path) -> None:
-    """system_prompts.json のルートが辞書以外の場合もクラッシュせずフォールバックすることを検証します。"""
+    """system_prompts.json のルートが辞書以外の場合もフォールバックまたは空文字エラー状態になることを検証します。"""
     bad_file = tmp_path / "system_prompts.json"
     bad_file.write_text('["not", "a", "dict"]', encoding="utf-8")
 
     manager = PromptManager(filepath=str(bad_file))
     assert MODE_FINANCIAL in manager.get_all_modes()
+
+
+def test_prompt_manager_all_candidates_corrupt_sets_load_error_and_empty_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """全候補の system_prompts.json が破損時に load_error を設定し、空文字プロンプトで誤課金を防ぐことを検証します。"""
+    bad_primary = tmp_path / "primary.json"
+    bad_primary.write_text("{invalid json", encoding="utf-8")
+    bad_fallback = tmp_path / "fallback.json"
+    bad_fallback.write_text("{also invalid", encoding="utf-8")
+
+    def fake_resource(rel: str) -> Path:
+        return bad_fallback if rel == "system_prompts.json" else Path(rel)
+
+    monkeypatch.setattr("src.core.prompts.get_resource_path", fake_resource)
+    manager = PromptManager(filepath=str(bad_primary))
+    assert manager.load_error is not None
+    assert manager.get_prompt(MODE_FINANCIAL) == ""

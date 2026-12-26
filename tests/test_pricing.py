@@ -210,5 +210,17 @@ class TestCalculateMaxOutputTokens:
         with pytest.raises(ValueError, match="jpy_per_usd must be positive"):
             calculate_max_output_tokens("gpt-6.2-sol", jpy_per_usd=0.0)
 
-        with pytest.raises(ValueError, match="jpy_per_usd must be positive"):
+        with pytest.raises(ValueError, match="jpy_per_usd must be positive and finite"):
             calculate_max_output_tokens("gpt-6.3-astra", jpy_per_usd=-10.0)
+
+        with pytest.raises(ValueError, match="jpy_per_usd must be positive and finite"):
+            calculate_max_output_tokens("gpt-6.2-sol", jpy_per_usd=float("nan"))
+
+        with pytest.raises(ValueError, match="jpy_per_usd must be positive and finite"):
+            calculate_max_output_tokens("gpt-6.2-sol", jpy_per_usd=float("inf"))
+
+    def test_calculate_max_output_tokens_min_clamp_is_16(self) -> None:
+        """極端に小さい予算でも Responses API 最小値 16 にクランプされることを検証します。"""
+        from src.core.pricing import calculate_max_output_tokens
+
+        assert calculate_max_output_tokens("gpt-6.3-astra", jpy_per_usd=1_000_000_000.0) == 16

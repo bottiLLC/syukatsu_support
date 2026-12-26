@@ -32,6 +32,7 @@ from src.models import (
     StreamError,
     StreamResponseCreated,
     StreamResult,
+    StreamUsage,
 )
 from src.state import AppState, build_input_messages
 
@@ -173,6 +174,7 @@ async def test_handle_submit_multiturn_developer_and_pdf_dedup(tmp_path: Path) -
         turn_counter += 1
         captured_payloads.append(payload)
         yield StreamResponseCreated(response_id=f"resp_{turn_counter}")
+        yield StreamUsage(input_tokens=10, output_tokens=5, total_tokens=15)
 
     mock_usecase = MagicMock()
     mock_usecase.execute_analysis_stream = fake_stream
@@ -295,6 +297,7 @@ async def test_handle_submit_uses_background_and_persists_response_id(monkeypatc
     async def fake_stream(payload: ResponseRequestPayload, cancel_event: object) -> AsyncGenerator[StreamResult]:
         captured.append(payload)
         yield StreamResponseCreated(response_id="resp_persist_1")
+        yield StreamUsage(input_tokens=10, output_tokens=20, total_tokens=30)
 
     mock_usecase = MagicMock()
     mock_usecase.execute_analysis_stream = fake_stream
@@ -465,3 +468,244 @@ async def test_update_api_key_clears_caches_and_clear_context_noop_while_process
     assert state._last_sent_developer_prompt is None
     assert state._active_response_id is None
     assert state.config.last_response_id is None
+
+
+@pytest.mark.asyncio
+async def test_stream_created_does_not_commit_chain_and_error_rolls_back() -> None:
+    """response.created 受信のみでは last_response_id が確定せず、StreamError 時に前状態へロールバックされることを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.last_response_id = "resp_prev"
+    state.config.last_response_model = "gpt-6.2-sol"
+    state._last_sent_developer_prompt = "prev_dev"
+    state._sent_file_ids = {"file_prev"}
+    state.client = MagicMock()
+
+    async def broken_stream(payload: ResponseRequestPayload, cancel_event: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_failed_1")
+        yield StreamError(
+            message="通信が切断されました。追加課金なしで結果を取得するには『再読み込み 🔄』を押してください。"
+        )
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = broken_stream
+    state.llm_usecase = mock_usecase
+
+    await state.handle_submit("質問", "new_dev", show_user_prompt=False)
+
+    assert state.reloadable_response_id == "resp_failed_1"
+    assert state.config.last_response_id == "resp_prev"
+    assert state._last_sent_developer_prompt == "prev_dev"
+    assert state._sent_file_ids == {"file_prev"}
+
+
+@pytest.mark.asyncio
+async def test_reload_promotes_pending_chain_handles_incomplete_cost_and_failed() -> None:
+    """非課金 reload が completed でチェーンを確定し、incomplete の usage を集計し、failed で確定しないことを検証します。"""
+    from src.models import RetrievedResponse
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.model = "gpt-6.2-sol"
+    state.reloadable_response_id = "resp_reload_1"
+    state.reloadable_response_model = "gpt-6.2-sol"
+    state._pending_developer_prompt = "pending_dev"
+    state._pending_file_id = "file_pending"
+
+    logged: list[tuple[str, str]] = []
+
+    async def on_text(text: str, tag: str) -> None:
+        logged.append((tag, text))
+
+    state.on_text_delta = on_text
+    mock_usecase = MagicMock()
+    state.llm_usecase = mock_usecase
+
+    # 1. incomplete with usage -> cost computed, chain not promoted
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(
+            response_id="resp_reload_1",
+            status="incomplete",
+            output_text="途中",
+            incomplete_reason="max_output_tokens",
+            usage=StreamUsage(input_tokens=1000, output_tokens=500, total_tokens=1500),
+        )
+    )
+    await state.reload_last_response()
+    assert state.cost_info != "Cost: $0.00000"
+    assert state.config.last_response_id is None
+
+    # 2. failed -> error displayed, chain not promoted
+    logged.clear()
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(
+            response_id="resp_reload_1",
+            status="failed",
+            error_message="boom",
+        )
+    )
+    await state.reload_last_response()
+    assert state.config.last_response_id is None
+    assert any(tag == "error" and "boom" in msg for tag, msg in logged)
+
+    # 3. completed -> ai_replace & promotes pending chain
+    logged.clear()
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(
+            response_id="resp_reload_1",
+            status="completed",
+            output_text='{"markdown_content": "# 復元"}',
+            usage=StreamUsage(input_tokens=200, output_tokens=100, total_tokens=300),
+        )
+    )
+    await state.reload_last_response()
+    assert ("ai_replace", '{"markdown_content": "# 復元"}') in logged
+    assert state.config.last_response_id == "resp_reload_1"
+    assert state._last_sent_developer_prompt == "pending_dev"
+    assert "file_pending" in state._sent_file_ids
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_pdf_upload_blocks_billed_request(tmp_path: Path) -> None:
+    """PDF アップロード中にキャンセルされた場合、新規生成リクエストを一切送信しないことを検証します。"""
+    import asyncio
+
+    pdf_file = tmp_path / "report.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.config.active_pdf_path = str(pdf_file)
+
+    upload_started = asyncio.Event()
+    upload_release = asyncio.Event()
+
+    async def slow_upload(_path: str, purpose: str = "assistants") -> MagicMock:
+        upload_started.set()
+        await upload_release.wait()
+        file_obj = MagicMock()
+        file_obj.id = "file-uploaded"
+        return file_obj
+
+    mock_client = MagicMock()
+    mock_client.upload_file = slow_upload
+    state.client = mock_client
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = MagicMock()
+    state.llm_usecase = mock_usecase
+
+    task = asyncio.create_task(state.handle_submit("質問", "プロンプト", show_user_prompt=False))
+    await upload_started.wait()
+    await state.cancel_generation()
+    upload_release.set()
+    await task
+
+    mock_usecase.execute_analysis_stream.assert_not_called()
+    assert state.is_processing is False
+
+
+@pytest.mark.asyncio
+async def test_set_pdf_and_method_reset_chain_and_invalid_reasoning_fails_before_upload(tmp_path: Path) -> None:
+    """PDF/方式切替時に会話チェーンがリセットされ、不正な reasoning='none' はアップロード前に拒否されることを検証します。"""
+    pdf1 = tmp_path / "a.pdf"
+    pdf1.write_bytes(b"%PDF-1.4 a")
+    pdf2 = tmp_path / "b.pdf"
+    pdf2.write_bytes(b"%PDF-1.4 b")
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.active_pdf_path = str(pdf1)
+    state.config.last_response_id = "resp_chain_1"
+    state.config.last_response_model = "gpt-6.2-sol"
+
+    await state.set_active_pdf(str(pdf2))
+    assert state.config.last_response_id is None
+    assert state.config.last_response_model is None
+
+    state.config.last_response_id = "resp_chain_2"
+    await state.set_analysis_method(AnalysisMethod.RAG)
+    assert state.config.last_response_id is None
+
+    # Invalid reasoning_effort == "none" on gpt-6.2-sol must fail before upload
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.config.model = "gpt-6.2-sol"
+    state.config.reasoning_effort = "none"
+    mock_client = MagicMock()
+    mock_client.upload_file = AsyncMock()
+    state.client = mock_client
+    errors: list[tuple[str, str]] = []
+
+    async def cap_err(title: str, msg: str) -> None:
+        errors.append((title, msg))
+
+    state.on_error = cap_err
+    await state.handle_submit("質問", "指示", show_user_prompt=False)
+    mock_client.upload_file.assert_not_awaited()
+    assert len(errors) == 1
+    assert "none" in errors[0][1]
+
+
+@pytest.mark.asyncio
+async def test_prompt_load_error_blocks_preset_submit() -> None:
+    """PromptManager のロードエラー時にプリセット分析が API 送信されずエラー停止することを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.prompt_manager.load_error = "broken prompts"
+    errors: list[tuple[str, str]] = []
+
+    async def cap_err(title: str, msg: str) -> None:
+        errors.append((title, msg))
+
+    state.on_error = cap_err
+    await state.handle_preset_submit("財務分析")
+    assert len(errors) == 1
+    assert errors[0][0] == "プロンプト読み込みエラー"
+
+
+@pytest.mark.asyncio
+async def test_cancel_generation_dispatches_once_and_llm_usecase_exits_immediately() -> None:
+    """cancel_generation の連打でも cancel_response が1回しか送信されず、LLMUseCase が待機中に即中断することを検証します。"""
+    import asyncio
+
+    from src.application.usecases.llm_usecase import LLMUseCase
+
+    state = AppState()
+    state.is_processing = True
+    state._active_response_id = "resp_once"
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    await state.cancel_generation()
+    await state.cancel_generation()
+    mock_client.cancel_response.assert_awaited_once_with("resp_once")
+
+    # LLMUseCase exits immediately when cancel_event fires while stream is blocked
+    blocker = asyncio.Event()
+
+    async def hanging_stream(_payload: ResponseRequestPayload) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_hang")
+        await blocker.wait()
+
+    uc_client = MagicMock()
+    uc_client.stream_analysis = hanging_stream
+    uc_client.cancel_response = AsyncMock()
+    uc = LLMUseCase(uc_client)
+    ev = asyncio.Event()
+    payload = ResponseRequestPayload(model="gpt-6.2-sol", input="hi")
+
+    received: list[StreamResult] = []
+
+    async def consume() -> None:
+        async for item in uc.execute_analysis_stream(payload, ev):
+            received.append(item)
+
+    task = asyncio.create_task(consume())
+    await asyncio.sleep(0.02)
+    ev.set()
+    await asyncio.wait_for(task, timeout=1.0)
+    uc_client.cancel_response.assert_not_awaited()

@@ -189,14 +189,27 @@ def open_high_cost_model_dialog(
 ) -> ft.AlertDialog:
     """高額推論モデル選択時の確認ダイアログを表示します。"""
 
+    decided = False
+
     def confirm_change(_ev: ft.Event[ft.TextButton]) -> None:
+        nonlocal decided
+        decided = True
         _close_and_remove_dialog(page, dlg)
         if on_confirm is not None:
             on_confirm()
 
     def cancel_change(_ev: ft.Event[ft.TextButton]) -> None:
+        nonlocal decided
+        decided = True
         on_cancel()
         _close_and_remove_dialog(page, dlg)
+
+    def handle_dismiss(_ev: ft.Event[ft.DialogControl]) -> None:
+        if not decided:
+            on_cancel()
+        if dlg in page.overlay:
+            page.overlay.remove(dlg)
+            page.update()
 
     msg = (
         f"{model_name} は最上位の高度推論モデルであり、"
@@ -211,6 +224,7 @@ def open_high_cost_model_dialog(
             ft.TextButton("いいえ", on_click=cancel_change),
         ],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=handle_dismiss,
     )
     page.overlay.append(dlg)
     dlg.open = True

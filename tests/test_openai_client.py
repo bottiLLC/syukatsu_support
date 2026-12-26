@@ -16,12 +16,15 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from openai import RateLimitError
+from openai import APIConnectionError, APITimeoutError, RateLimitError
 
 from src.infrastructure.openai_client import OpenAIClient
 from src.models import (
     PromptCacheOptions,
     ResponseRequestPayload,
+    StreamCancelled,
+    StreamError,
+    StreamIncomplete,
     StreamResponseCreated,
     StreamTextDelta,
     StreamUsage,
@@ -29,22 +32,33 @@ from src.models import (
 
 
 @pytest.mark.asyncio
-async def test_openai_client_resilience() -> None:
-    """一時的な RateLimitError 発生時にリトライが正常に実行されることを検証します。"""
+async def test_openai_client_no_retry_on_create_and_sdk_max_retries_zero() -> None:
+    """_get_client が max_retries=0 であり、課金対象 _create_stream がリトライせず、読み取り系のみリトライすることを検証します。"""
     client = OpenAIClient("test-key")
+    sdk_client = client._get_client()
+    try:
+        assert sdk_client.max_retries == 0
+    finally:
+        await sdk_client.close()
 
     mock_client = MagicMock()
-    mock_client.responses.create = AsyncMock()
-    mock_client.responses.create.side_effect = [
-        RateLimitError(message="Rate limit", response=MagicMock(), body=None),
-        "Success object",
-    ]
+    mock_client.responses.create = AsyncMock(
+        side_effect=RateLimitError(message="Rate limit", response=MagicMock(), body=None)
+    )
+    with pytest.raises(RateLimitError):
+        await client._create_stream(mock_client, {})
+    assert mock_client.responses.create.call_count == 1
 
-    stream_res = await client._create_stream(mock_client, {})
-    assert stream_res == "Success object"
-    assert mock_client.responses.create.call_count == 2
+    mock_client.responses.retrieve = AsyncMock(
+        side_effect=[
+            RateLimitError(message="Rate limit", response=MagicMock(), body=None),
+            {"id": "resp_ok", "status": "completed"},
+        ]
+    )
+    retrieved = await client._retrieve_raw_response(mock_client, "resp_ok")
+    assert retrieved == {"id": "resp_ok", "status": "completed"}
+    assert mock_client.responses.retrieve.call_count == 2
 
-    # For a robust test without depending on complex SDK internals, we test the event parsing:
     event_created = MagicMock()
     event_created.type = "response.created"
     event_created.response.id = "resp_123"
@@ -226,18 +240,26 @@ async def test_stream_analysis_forwards_prompt_cache_options_in_extra_body() -> 
 
 
 @pytest.mark.asyncio
-async def test_process_incomplete_and_failed_events() -> None:
-    """response.incomplete および response.failed イベントが正しく変換されることを検証します。"""
-    from src.models import StreamError, StreamIncomplete
-
+async def test_process_incomplete_cancelled_and_failed_events() -> None:
+    """response.incomplete (usage付き) / response.cancelled / response.failed イベントが正しく変換されることを検証します。"""
     client = OpenAIClient("test-key")
 
     incomplete_event = MagicMock()
     incomplete_event.type = "response.incomplete"
     incomplete_event.response.incomplete_details.reason = "max_output_tokens"
+    incomplete_event.response.usage = {"input_tokens": 120, "output_tokens": 80, "total_tokens": 200}
     res_inc = client._process_event(incomplete_event)
     assert isinstance(res_inc, StreamIncomplete)
     assert res_inc.reason == "max_output_tokens"
+    assert res_inc.usage is not None
+    assert res_inc.usage.input_tokens == 120
+    assert res_inc.usage.output_tokens == 80
+
+    cancelled_event = MagicMock()
+    cancelled_event.type = "response.cancelled"
+    res_cancel = client._process_event(cancelled_event)
+    assert isinstance(res_cancel, StreamCancelled)
+    assert res_cancel.reason == "cancelled"
 
     failed_event = MagicMock()
     failed_event.type = "response.failed"
@@ -248,40 +270,26 @@ async def test_process_incomplete_and_failed_events() -> None:
 
 
 @pytest.mark.asyncio
-async def test_execute_stream_auto_resume_ignores_keepalive(monkeypatch: pytest.MonkeyPatch) -> None:
-    """バックグラウンドストリームが中断した際に keepalive を除外した最後の sequence_number で再開することを検証します。"""
+async def test_execute_stream_disconnect_after_created_prompts_reload_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """response.created 後の切断時は自動再送せず『再読み込み 🔄』を案内するエラーで終了することを検証します。"""
     from collections.abc import AsyncGenerator
 
-    from src.models import StreamStatusNotice
-
     client = OpenAIClient("test-key")
-    monkeypatch.setattr("src.infrastructure.openai_client.STREAM_RESUME_BACKOFF_SECONDS", 0.0)
+    create_calls = 0
 
     async def initial_stream() -> AsyncGenerator[MagicMock]:
         ev_created = MagicMock(type="response.created", sequence_number=0)
         ev_created.response.id = "resp_bg_1"
         yield ev_created
         yield MagicMock(type="response.output_text.delta", sequence_number=5, delta="前半")
-        yield MagicMock(type="keepalive", sequence_number=999)
         raise RuntimeError("connection dropped")
 
-    captured_resume: dict[str, object] = {}
-
-    async def resumed_stream() -> AsyncGenerator[MagicMock]:
-        yield MagicMock(type="response.output_text.delta", sequence_number=6, delta="後半")
-        ev_done = MagicMock(type="response.completed", sequence_number=7)
-        ev_done.response.usage = {"input_tokens": 10, "output_tokens": 20, "total_tokens": 30}
-        yield ev_done
-
     async def fake_create_stream(_client: object, _params: dict[str, object]) -> AsyncGenerator[MagicMock]:
+        nonlocal create_calls
+        create_calls += 1
         return initial_stream()
-
-    async def fake_resume_stream(
-        _client: object, response_id: str, starting_after: int | None = None
-    ) -> AsyncGenerator[MagicMock]:
-        captured_resume["response_id"] = response_id
-        captured_resume["starting_after"] = starting_after
-        return resumed_stream()
 
     mock_sdk_client = AsyncMock()
     mock_sdk_client.__aenter__ = AsyncMock(return_value=mock_sdk_client)
@@ -289,15 +297,50 @@ async def test_execute_stream_auto_resume_ignores_keepalive(monkeypatch: pytest.
 
     monkeypatch.setattr(client, "_get_client", lambda: mock_sdk_client)
     monkeypatch.setattr(client, "_create_stream", fake_create_stream)
-    monkeypatch.setattr(client, "_resume_stream", fake_resume_stream)
 
     results = [ev async for ev in client._execute_stream({"model": "gpt-6.2-sol", "background": True, "stream": True})]
 
-    assert captured_resume == {"response_id": "resp_bg_1", "starting_after": 5}
-    assert any(isinstance(r, StreamStatusNotice) and "通信復旧" in r.message for r in results)
-    deltas = [r.delta for r in results if isinstance(r, StreamTextDelta)]
-    assert deltas == ["前半", "後半"]
-    assert any(isinstance(r, StreamUsage) and r.output_tokens == 20 for r in results)
+    assert create_calls == 1
+    assert any(isinstance(r, StreamResponseCreated) and r.response_id == "resp_bg_1" for r in results)
+    assert any(isinstance(r, StreamTextDelta) and r.delta == "前半" for r in results)
+    assert any(isinstance(r, StreamError) and "再読み込み 🔄" in r.message for r in results)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc",
+    [
+        APITimeoutError(request=MagicMock()),
+        APIConnectionError(request=MagicMock()),
+        RateLimitError(message="Rate limit", response=MagicMock(status_code=429, headers={}), body=None),
+    ],
+)
+async def test_execute_stream_error_before_created_never_retries(
+    exc: Exception,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """response.created 前のタイムアウト・通信切断・429では create を1回しか呼ばず自動再試行しないことを検証します。"""
+    client = OpenAIClient("test-key")
+    create_calls = 0
+
+    async def fake_create(_client: object, _params: dict[str, object]) -> object:
+        nonlocal create_calls
+        create_calls += 1
+        raise exc
+
+    mock_sdk_client = AsyncMock()
+    mock_sdk_client.__aenter__ = AsyncMock(return_value=mock_sdk_client)
+    mock_sdk_client.__aexit__ = AsyncMock(return_value=None)
+
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk_client)
+    monkeypatch.setattr(client, "_create_stream", fake_create)
+
+    results = [ev async for ev in client._execute_stream({"model": "gpt-6.2-sol", "background": True, "stream": True})]
+
+    assert create_calls == 1
+    assert len(results) == 1
+    assert isinstance(results[0], StreamError)
+    assert "二重課金を防ぐため自動再試行は行いません" in results[0].message
 
 
 @pytest.mark.asyncio

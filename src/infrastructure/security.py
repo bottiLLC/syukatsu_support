@@ -32,6 +32,8 @@ import structlog
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import ValidationError
 
+from src import APP_VERSION
+from src.core.prompts import MODE_FINANCIAL
 from src.core.utils import get_app_data_dir
 from src.models import AppConfigDefaults, UserConfig
 
@@ -131,11 +133,16 @@ class ConfigManager:
         """設定ファイル (config.json) からユーザー設定を読み込みます。"""
         ensure_storage_initialized()
         config_data: dict[str, Any] = {}
+        version_mismatch = False
+        decrypted_key: str | None = None
 
         if CONFIG_FILE.exists():
             try:
                 with CONFIG_FILE.open("r", encoding="utf-8") as f:
                     file_data = json.load(f)
+
+                if not isinstance(file_data, dict):
+                    raise ValueError("config.json root must be a JSON object")
 
                 encrypted_key = file_data.get("encrypted_api_key")
                 if encrypted_key:
@@ -146,21 +153,45 @@ class ConfigManager:
                         file_data["api_key"] = None
 
                 file_data.pop("encrypted_api_key", None)
+                if file_data.get("app_version") != APP_VERSION:
+                    version_mismatch = True
+                    log.info(
+                        "アプリバージョン変更を検出したため API キーのみ引き継いで設定を初期化します",
+                        old_version=file_data.get("app_version"),
+                        new_version=APP_VERSION,
+                    )
                 config_data = file_data
 
+            except (json.JSONDecodeError, ValueError) as e:
+                log.error("設定ファイルが破損しているため退避します", error=str(e), path=str(CONFIG_FILE))
+                corrupt_path = CONFIG_FILE.with_suffix(".json.corrupt")
+                try:
+                    CONFIG_FILE.replace(corrupt_path)
+                except OSError as move_err:
+                    log.warning("破損設定ファイルの退避に失敗しました", error=str(move_err), path=str(corrupt_path))
+                config_data = {}
             except Exception as e:
                 log.error("設定ファイルの読み込みに失敗しました", error=str(e), path=str(CONFIG_FILE))
 
         env_key = os.getenv("OPENAI_API_KEY")
+        if version_mismatch:
+            migrated = UserConfig(api_key=decrypted_key, app_version=APP_VERSION)
+            ConfigManager.save(migrated)
+            if env_key:
+                migrated.api_key = env_key
+            return migrated
+
         if env_key:
             config_data["api_key"] = env_key
 
         # 環境のリセット（初期表示モード・高コストモデル防止）
+        config_data["app_version"] = APP_VERSION
         config_data["view_mode"] = AppConfigDefaults.DEFAULT_VIEW_MODE
         config_data["model"] = AppConfigDefaults.DEFAULT_MODEL
         config_data["reasoning_effort"] = AppConfigDefaults.DEFAULT_REASONING
-        config_data["system_prompt_mode"] = "有価証券報告書 -財務分析-"
+        config_data["system_prompt_mode"] = MODE_FINANCIAL
         config_data["last_response_id"] = None
+        config_data["last_response_model"] = None
 
         try:
             return UserConfig(**config_data)

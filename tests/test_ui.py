@@ -287,10 +287,9 @@ async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
     app.reasoning_combo.value = "none"
     app.model_combo.value = "gpt-6.3-astra"
     await app._on_model_change(MagicMock())
-    astra_efforts = [opt.key for opt in app.reasoning_combo.options]
-    assert "none" not in astra_efforts
-    assert app.reasoning_combo.value == "medium"
-    assert state.config.reasoning_effort == "medium"
+    # 承認前は UI の reasoning_combo と State を変更しないこと
+    assert app.reasoning_combo.value == "none"
+    assert state.config.model == "gpt-6.1-terra"
     assert len(page.overlay) == 1
     dlg = page.overlay[0]
     assert isinstance(dlg, ft.AlertDialog)
@@ -301,10 +300,21 @@ async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
     cancel_btn = next(a for a in dlg.actions if isinstance(a, ft.TextButton) and a.content == "いいえ")
     assert callable(cancel_btn.on_click)
     cancel_btn.on_click(MagicMock())  # type: ignore[call-arg]
-    assert app.model_combo.value == "gpt-6.2-sol"
-    assert state.config.model == "gpt-6.2-sol"
+    assert app.model_combo.value == "gpt-6.1-terra"
+    assert state.config.model == "gpt-6.1-terra"
     assert dlg.open is False
     assert dlg not in page.overlay
+
+    # on_dismiss でも変更前モデル・推論強度が復元されること
+    app.model_combo.value = "gpt-6.3-astra"
+    await app._on_model_change(MagicMock())
+    dlg2 = page.overlay[0]
+    assert isinstance(dlg2, ft.AlertDialog)
+    assert callable(dlg2.on_dismiss)
+    dlg2.on_dismiss(MagicMock())  # type: ignore[call-arg]
+    assert app.model_combo.value == "gpt-6.1-terra"
+    assert state.config.model == "gpt-6.1-terra"
+    assert dlg2 not in page.overlay
 
 
 @pytest.mark.asyncio
@@ -445,3 +455,30 @@ async def test_high_cost_model_dialog_is_modal_and_waits_for_confirmation() -> N
     assert isinstance(dlg, ft.AlertDialog)
     assert dlg.modal is True
     assert state.config.model == "gpt-6.2-sol"
+
+
+@pytest.mark.asyncio
+async def test_ui_ai_replace_after_info_replaces_in_place_and_reloadable_enables_button() -> None:
+    """完了(info)後の ai_replace が既存 Markdown を重複追加せず置換し、reloadable_response_id で再読み込みボタンが活性化することを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.last_response_id = None
+    state.reloadable_response_id = "resp_only_reloadable"
+    app = SyukatsuSupportApp(page, state)
+
+    await app._sync_from_state()
+    assert app.reload_btn.disabled is False
+    assert app.simple_reload_btn.disabled is False
+
+    await app._append_log('{"markdown_content": "# 初回"}', "ai")
+    await app._append_log("\n[Cost: $0.01]\n", "info")
+    md_before = [c for c in app.chat_list.controls if isinstance(c, ft.Markdown)]
+    assert len(md_before) == 1
+
+    await app._append_log('{"markdown_content": "# 復元済み"}', "ai_replace")
+    md_after = [c for c in app.chat_list.controls if isinstance(c, ft.Markdown)]
+    assert len(md_after) == 1
+    assert md_after[0].value == "# 復元済み"

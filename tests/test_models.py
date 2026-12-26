@@ -309,3 +309,18 @@ def test_stream_status_incomplete_and_retrieved_models() -> None:
 
     with pytest.raises(ValidationError):
         StreamStatusNotice(message="ok", extra="nope")  # type: ignore[call-arg]
+
+
+def test_user_config_and_bounds_validation() -> None:
+    """UserConfig のモデル×推論強度整合、max_output_tokens 下限16、StreamUsage 非負制約を検証します。"""
+    with pytest.raises(ValidationError, match="のみ対応しています"):
+        UserConfig(model="gpt-6.2-sol", reasoning_effort="none")
+
+    cfg_ok = UserConfig(model="gpt-6.1-terra", reasoning_effort="none")
+    assert cfg_ok.reasoning_effort == "none"
+
+    with pytest.raises(ValidationError):
+        ResponseRequestPayload(model="gpt-6.2-sol", input="hi", max_output_tokens=15)
+
+    with pytest.raises(ValidationError):
+        StreamUsage(input_tokens=-1)

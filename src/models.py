@@ -27,6 +27,8 @@ from typing import Any, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from src import APP_VERSION
+
 ReasoningEffort = Literal["none", "low", "medium", "high", "xhigh", "max"]
 PromptCacheMode = Literal["implicit", "explicit"]
 PromptCacheTTL = Literal["30m", "12h"]
@@ -86,6 +88,10 @@ class UserConfig(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
+    app_version: str = Field(
+        default=APP_VERSION,
+        description="設定ファイル生成時のアプリバージョン。",
+    )
     api_key: str | None = Field(default=None, description="復号化されたOpenAI APIキー。")
     view_mode: ViewMode = Field(
         default=AppConfigDefaults.DEFAULT_VIEW_MODE,
@@ -122,6 +128,16 @@ class UserConfig(BaseModel):
     # RAG Configuration
     current_vector_store_id: str | None = Field(default=None, description="現在選択されているVector StoreのID。")
     use_file_search: bool = Field(default=False, description="File Search (RAG) ツールを有効にするかどうか。")
+
+    @model_validator(mode="after")
+    def validate_model_and_reasoning(self) -> Self:
+        """モデルと推論強度の整合性を検証します。'none' は対応モデルのみ利用可能です。"""
+        if self.reasoning_effort == "none" and not supports_reasoning_none(self.model):
+            supported = ", ".join(sorted(REASONING_NONE_SUPPORTED_MODELS))
+            raise ValueError(
+                f"モデル '{self.model}' では推論強度 'none' は利用できません。'none' は {supported} のみ対応しています。"
+            )
+        return self
 
 
 # --- OpenAI API Request Models (Responses API) ---
@@ -241,6 +257,7 @@ class ResponseRequestPayload(BaseModel):
     text: ResponseTextConfig | None = Field(default_factory=ResponseTextConfig)
     max_output_tokens: int | None = Field(
         default=AppConfigDefaults.DEFAULT_MAX_OUTPUT_TOKENS,
+        ge=16,
         description="最大出力トークン数（モデル上限128,000 / GPT-6.2 Sol 300円・Astra 1,500円上限、1ドル160円換算）。",
     )
 
@@ -289,13 +306,13 @@ class StreamUsage(BaseModel):
     """トークン使用量イベントスキーマ。"""
 
     model_config = ConfigDict(extra="forbid")
-    input_tokens: int = 0
-    output_tokens: int = 0
-    total_tokens: int = 0
-    cached_tokens: int = 0
-    cache_write_tokens: int = 0
-    cache_write_30m_tokens: int = 0
-    cache_write_12h_tokens: int = 0
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+    cached_tokens: int = Field(default=0, ge=0)
+    cache_write_tokens: int = Field(default=0, ge=0)
+    cache_write_30m_tokens: int = Field(default=0, ge=0)
+    cache_write_12h_tokens: int = Field(default=0, ge=0)
 
 
 class StreamError(BaseModel):
@@ -317,6 +334,14 @@ class StreamIncomplete(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     reason: str | None = None
+    usage: StreamUsage | None = None
+
+
+class StreamCancelled(BaseModel):
+    """キャンセル終了イベントスキーマ（response.cancelled）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = None
 
 
 class RetrievedResponse(BaseModel):
@@ -332,5 +357,11 @@ class RetrievedResponse(BaseModel):
 
 
 StreamResult = (
-    StreamTextDelta | StreamResponseCreated | StreamUsage | StreamError | StreamStatusNotice | StreamIncomplete
+    StreamTextDelta
+    | StreamResponseCreated
+    | StreamUsage
+    | StreamError
+    | StreamStatusNotice
+    | StreamIncomplete
+    | StreamCancelled
 )

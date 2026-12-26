@@ -73,7 +73,7 @@ flowchart TD
   - Dev/test: `./data`
   - Frozen (PyInstaller/MSIX): `%LOCALAPPDATA%\BottiLLC\SyukatsuSupport`
 - **Persistent Files**:
-  - `config.json`: `UserConfig` JSON (`api_key` Fernet-encrypted, `view_mode`, `model`, `reasoning_effort`, `system_prompt_mode`, `last_response_id`, `last_response_model`, `active_pdf_path`, `analysis_method`, `current_vector_store_id`, `use_file_search`).
+  - `config.json`: `UserConfig` JSON (`app_version`, `api_key` Fernet-encrypted, `view_mode`, `model`, `reasoning_effort`, `system_prompt_mode`, `last_response_id`, `last_response_model`, `active_pdf_path`, `analysis_method`, `current_vector_store_id`, `use_file_search`).
   - `.secret.key`: Fernet symmetric key file (auto-created by `SecurityManager`).
   - `system_prompts.json`: Mapping of analysis mode names (`財務分析`, `人的資本分析`, `志望動機検討`, etc.) to developer prompt strings.
   - `logs/app.log`: Structured application log.
@@ -92,7 +92,10 @@ flowchart TD
 - **Version Single Source of Truth**: `pyproject.toml` (`version = "2.5.0"`) MUST match `src/__init__.py::APP_VERSION`. `build.py` and `package_msix.py` pad 2-part versions to 4-part Windows format (`2.5.0.0`); `tests/test_packaging.py` enforces parity.
 - **Model / Reasoning Interlock**: `ResponseRequestPayload` and `supports_reasoning_none(model)` enforce that `reasoning.effort == "none"` is allowed only on `gpt-6.1-terra` and `gpt-6-luna`.
 - **Developer Role Invariant**: `InputMessage.validate_developer_content` forbids `InputFileContent` in `developer` messages.
-- **Explicit Prompt Caching**: `supports_explicit_prompt_cache(model)` enables explicit breakpoints only for `gpt-5.6*` and `gpt-6*` models.
+- **Explicit / Hybrid Prompt Caching (Immutable)**: `supports_explicit_prompt_cache(model)` enables Turn 1 explicit `prompt_cache_breakpoint` for `gpt-5.6*` and `gpt-6*` models, and intentionally uses `PromptCacheOptions(mode="implicit", ttl="30m")` so Turn 2+ automatic multi-turn caching remains active (do NOT change to `mode="explicit"`, which disables automatic caching).
+- **Config Version Migration Policy (Immutable)**: Backward compatibility for old `config.json` settings is not required. When `app_version` in `config.json` is missing or differs from `APP_VERSION`, preserve only the decrypted `api_key`, reset all other settings to defaults, and re-save. `UserConfig.validate_model_and_reasoning` remains strict (`ValidationError`).
+- **Zero-Retry Billing Safety (Immutable)**: `OpenAIClient._get_client()` MUST use `AsyncOpenAI(..., max_retries=0)`. Automatic retries on billed creation requests (`POST /responses` / `_create_stream`) are strictly prohibited on 429 / 5xx / timeout / disconnect; fail fast with a Japanese error message. Automatic retry is allowed only on non-billed idempotent read operations.
+- **Disconnect Zero-Cost Reload & State Separation (Immutable)**: Separate `reloadable_response_id` (zero-cost reload) from `last_response_id` (next-turn chain). Commit chain state (`last_response_id`, `last_response_model`, `_last_sent_developer_prompt`, `_sent_file_ids`) only on `response.completed`; roll back on error or cancel. On disconnect, never issue a new billed request—guide the user to zero-cost reload (`ai_replace` in-place replacement) or emit a no-retry error.
 - **Secret Exclusion in Packaging**: `package_msix.py::validate_staging_layout` rejects `.secret.key`, `config.json`, or other secret/config files inside the MSIX staging directory.
 - **MSIX Release Strictness**: `.github/workflows/build-msix.yml` runs `--strict-identity` on release events and rejects placeholder Identity/Publisher values.
 - **No Backup Subsystem**: Do not introduce `backup_manager.py`, ZIP backups, or backup UI controls (`AGENTS.md`).
