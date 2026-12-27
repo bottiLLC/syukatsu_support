@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -45,16 +45,34 @@ REQUIRED_STORE_ASSETS: Final[tuple[str, ...]] = (
     "Square44x44Logo.targetsize-48_altform-lightunplated.png",
     "Square44x44Logo.targetsize-256_altform-lightunplated.png",
 )
-FORBIDDEN_PACKAGE_FILES: Final[frozenset[str]] = frozenset({".secret.key", "config.json", ".env"})
+FORBIDDEN_PACKAGE_FILES: Final[frozenset[str]] = build.FORBIDDEN_EXACT_NAMES
+REQUIRED_BUNDLED_FILES: Final[tuple[str, ...]] = (
+    "_internal/data/system_prompts.json",
+    "_internal/flet_client/flet.exe",
+    "_internal/docx/templates/default.docx",
+    "_internal/assets/app.ico",
+)
+_MSIX_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+_PLACEHOLDER_IDENTITY_NAMES_LOWER: Final[frozenset[str]] = frozenset(n.lower() for n in PLACEHOLDER_IDENTITY_NAMES)
+_PLACEHOLDER_PUBLISHERS_LOWER: Final[frozenset[str]] = frozenset(p.lower() for p in PLACEHOLDER_PUBLISHERS)
 
 
-def find_sdk_tool(tool_name: str) -> Path | None:
-    """Windows SDK 内の指定ツール（MakeAppx.exe / MakePri.exe 等）を探索します。"""
-    kits_root = Path(r"C:\Program Files (x86)\Windows Kits\10\bin")
-    if kits_root.exists():
-        candidates = list(kits_root.glob(f"*/x64/{tool_name}"))
+def _sdk_version_sort_key(tool_path: Path) -> tuple[int, ...]:
+    """Windows SDK ツールパスからバージョン番号を数値タプルへ変換します。"""
+    version_dir = tool_path.parent.parent.name
+    parts = version_dir.split(".")
+    if parts and all(part.isdigit() for part in parts):
+        return tuple(int(part) for part in parts)
+    return (0,)
+
+
+def find_sdk_tool(tool_name: str, *, kits_root: Path | None = None) -> Path | None:
+    """Windows SDK 内の指定ツール（MakeAppx.exe / MakePri.exe 等）を数値バージョン順で探索します。"""
+    root = kits_root if kits_root is not None else Path(r"C:\Program Files (x86)\Windows Kits\10\bin")
+    if root.exists():
+        candidates = list(root.glob(f"*/x64/{tool_name}"))
         if candidates:
-            return sorted(candidates)[-1]
+            return max(candidates, key=_sdk_version_sort_key)
     which_tool = shutil.which(tool_name)
     if which_tool:
         return Path(which_tool)
@@ -72,28 +90,29 @@ def find_makepri() -> Path | None:
 
 
 def read_msix_version(project_dir: Path) -> str:
-    """pyproject.toml のバージョンを 4 桁の MSIX バージョン (X.Y.Z.0) へ変換します。"""
-    pyproject_path = project_dir / "pyproject.toml"
-    with pyproject_path.open("rb") as f:
-        data = tomllib.load(f)
-    raw_version = str(data.get("project", {}).get("version", "1.0.0"))
-    parts = [str(int(p)) for p in raw_version.split(".")[:3]]
-    while len(parts) < 3:
-        parts.append("0")
-    return f"{'.'.join(parts)}.0"
+    """pyproject.toml のバージョンを厳格な 4 桁の MSIX バージョン (X.Y.Z.W) へ変換します。"""
+    version_tuple = build.read_project_version(project_dir)
+    return ".".join(str(part) for part in version_tuple)
 
 
-def is_placeholder_identity(identity_name: str, publisher: str) -> bool:
-    """Partner Center 発行前のプレースホルダ ID / Publisher が残っているか判定します。"""
+def is_placeholder_identity(
+    identity_name: str,
+    publisher: str,
+    publisher_display_name: str | None = None,
+) -> bool:
+    """Partner Center 発行前のプレースホルダ ID / Publisher / 不正な CN 値が残っているか判定します。"""
     norm_name = identity_name.strip()
     norm_pub = publisher.strip()
-    return (
-        not norm_name
-        or norm_name in PLACEHOLDER_IDENTITY_NAMES
-        or not norm_pub
-        or norm_pub in PLACEHOLDER_PUBLISHERS
-        or not norm_pub.startswith("CN=")
-    )
+    if not norm_name or norm_name.lower() in _PLACEHOLDER_IDENTITY_NAMES_LOWER:
+        return True
+    if not norm_pub or norm_pub.lower() in _PLACEHOLDER_PUBLISHERS_LOWER:
+        return True
+    if not norm_pub.lower().startswith("cn="):
+        return True
+    cn_value = norm_pub[3:].split(",", 1)[0].strip()
+    if not cn_value:
+        return True
+    return publisher_display_name is not None and not publisher_display_name.strip()
 
 
 def prepare_manifest(manifest_src: Path, manifest_dst: Path, version: str) -> tuple[str, str, str]:
@@ -174,6 +193,12 @@ def validate_staging_layout(stage_dir: Path) -> None:
         if not identity.get(attr, "").strip():
             raise ValueError(f"Missing or empty Identity/@{attr} in AppxManifest.xml")
 
+    version_str = identity.get("Version", "").strip()
+    if not _MSIX_VERSION_PATTERN.fullmatch(version_str):
+        raise ValueError(f"Invalid Identity/@Version format (expected 4-part X.Y.Z.W): {version_str!r}")
+    build.parse_windows_version(version_str)
+
+    stage_root = stage_dir.resolve()
     apps = root.find(f"{{{_APPX_NS}}}Applications")
     if apps is None:
         raise ValueError("Missing <Applications> element in AppxManifest.xml")
@@ -182,19 +207,27 @@ def validate_staging_layout(stage_dir: Path) -> None:
         raise ValueError("No <Application> elements found in AppxManifest.xml")
     for app_elem in app_elems:
         executable = app_elem.get("Executable", "").strip()
-        if not executable or not (stage_dir / executable).is_file():
+        if not executable:
+            raise ValueError("Application Executable attribute is empty in AppxManifest.xml")
+        exe_rel = Path(executable)
+        if exe_rel.is_absolute():
+            raise ValueError(f"Application Executable must be relative: {executable!r}")
+        exe_path = (stage_root / exe_rel).resolve()
+        if not exe_path.is_relative_to(stage_root):
+            raise ValueError(f"Application Executable escapes staging directory: {executable!r}")
+        if not exe_path.is_file():
             raise ValueError(f"Application Executable not found in staging directory: {executable!r}")
 
-    prompts_path = stage_dir / "_internal" / "data" / "system_prompts.json"
-    if not prompts_path.is_file():
-        raise ValueError(f"Missing bundled system_prompts.json: {prompts_path}")
+    missing_bundled = [rel for rel in REQUIRED_BUNDLED_FILES if not (stage_dir / rel).is_file()]
+    if missing_bundled:
+        raise ValueError(f"Missing required bundled files in staging: {missing_bundled}")
 
     assets_dir = stage_dir / "assets"
     missing_assets = [name for name in REQUIRED_STORE_ASSETS if not (assets_dir / name).is_file()]
     if missing_assets:
         raise ValueError(f"Missing required Store assets in staging: {missing_assets}")
 
-    forbidden_found = [p.name for p in stage_dir.rglob("*") if p.is_file() and p.name in FORBIDDEN_PACKAGE_FILES]
+    forbidden_found = build.find_forbidden_package_files(stage_dir)
     if forbidden_found:
         raise ValueError(f"Forbidden secret/config files found in staging: {forbidden_found}")
 
@@ -211,13 +244,12 @@ def validate_msix_archive(msix_path: Path, *, require_pri: bool = True) -> None:
         raise ValueError(f"MSIX archive not found: {msix_path}")
 
     with zipfile.ZipFile(msix_path, "r") as zf:
-        entries = {name.replace("\\", "/").lstrip("./") for name in zf.namelist()}
+        entries = {name.replace("\\", "/").removeprefix("./") for name in zf.namelist()}
 
         required_entries = {
             "AppxManifest.xml",
             "syukatsu-support.exe",
-            "_internal/data/system_prompts.json",
-            "_internal/flet_client/flet.exe",
+            *REQUIRED_BUNDLED_FILES,
             *(f"assets/{asset_name}" for asset_name in REQUIRED_STORE_ASSETS),
         }
         if require_pri:
@@ -227,7 +259,7 @@ def validate_msix_archive(msix_path: Path, *, require_pri: bool = True) -> None:
         if missing:
             raise ValueError(f"Missing required entries in MSIX archive: {missing}")
 
-        forbidden = sorted(name for name in entries if Path(name).name in FORBIDDEN_PACKAGE_FILES)
+        forbidden = sorted(name for name in entries if build.is_forbidden_package_path(name))
         if forbidden:
             raise ValueError(f"Forbidden secret/config entries found in MSIX archive: {forbidden}")
 
@@ -312,11 +344,11 @@ def main(argv: list[str] | None = None) -> None:
     print(f"[INFO] Manifest Version synced: {msix_version}")
     print(f"[INFO] Manifest Identity: Name={identity_name}, Publisher={publisher}, Display={publisher_display_name}")
 
-    if is_placeholder_identity(identity_name, publisher):
+    if is_placeholder_identity(identity_name, publisher, publisher_display_name):
         msg = (
-            "AppxManifest.xml にプレースホルダの Publisher/Identity が使用されています。"
+            "AppxManifest.xml にプレースホルダの Publisher/Identity または空の PublisherDisplayName が使用されています。"
             "Partner Center 提出用パッケージを作成するには環境変数 "
-            "MSIX_IDENTITY_NAME / MSIX_PUBLISHER を設定してください。"
+            "MSIX_IDENTITY_NAME / MSIX_PUBLISHER / MSIX_PUBLISHER_DISPLAY_NAME を設定してください。"
         )
         if args.strict_identity:
             print(f"[ERROR] {msg}")
@@ -369,6 +401,9 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(pri_new_res.returncode)
         print("[INFO] Generated resources.pri for multi-DPI Store assets.")
     else:
+        if args.strict_identity:
+            print("[ERROR] MakePri.exe not found; resources.pri is required when --strict-identity is set.")
+            sys.exit(1)
         print("[WARNING] MakePri.exe not found; skipping resources.pri generation.")
 
     makeappx_exe = find_makeappx()

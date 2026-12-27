@@ -6,12 +6,60 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import Final
+
+_WINDOWS_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
+FORBIDDEN_EXACT_NAMES: Final[frozenset[str]] = frozenset({".secret.key", "config.json", ".env"})
+FORBIDDEN_SUFFIXES: Final[tuple[str, ...]] = (".log", ".pfx", ".p12", ".pem", ".key", ".pyc")
+FORBIDDEN_DIR_NAMES: Final[frozenset[str]] = frozenset({"__pycache__"})
+ALLOWED_BUNDLE_RELATIVE_PATHS: Final[frozenset[str]] = frozenset({"_internal/certifi/cacert.pem", "certifi/cacert.pem"})
+
+
+def parse_windows_version(raw_version: str) -> tuple[int, int, int, int]:
+    """バージョン文字列を厳格な 4 部 Windows バージョンタプル (uint16 x 4) に変換します。"""
+    match = _WINDOWS_VERSION_PATTERN.fullmatch(raw_version.strip())
+    if match is None:
+        raise ValueError(f"Invalid Windows/MSIX version format: {raw_version!r}")
+    parts = [int(group) if group is not None else 0 for group in match.groups()]
+    if any(part < 0 or part > 65535 for part in parts):
+        raise ValueError(f"Windows/MSIX version component out of range (0..65535): {raw_version!r}")
+    return (parts[0], parts[1], parts[2], parts[3])
+
+
+def is_forbidden_package_path(rel_path: str | Path) -> bool:
+    """配布パッケージ内に混入してはならないシークレット・ログ・一時ファイルかを判定します。"""
+    norm = str(rel_path).replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lower()
+    if not norm or norm in ALLOWED_BUNDLE_RELATIVE_PATHS:
+        return False
+    parts = norm.split("/")
+    if any(segment in FORBIDDEN_DIR_NAMES for segment in parts[:-1]):
+        return True
+    name = parts[-1]
+    return (
+        name in FORBIDDEN_EXACT_NAMES
+        or name.startswith(".env.")
+        or any(name.endswith(suffix) for suffix in FORBIDDEN_SUFFIXES)
+    )
+
+
+def find_forbidden_package_files(root_dir: Path) -> list[str]:
+    """指定ディレクトリ配下に混入した禁止ファイルの相対パス一覧（POSIX形式・昇順）を返します。"""
+    found = [
+        p.relative_to(root_dir).as_posix()
+        for p in root_dir.rglob("*")
+        if p.is_file() and is_forbidden_package_path(p.relative_to(root_dir))
+    ]
+    return sorted(found)
 
 
 def read_project_version(project_dir: Path) -> tuple[int, int, int, int]:
@@ -20,10 +68,7 @@ def read_project_version(project_dir: Path) -> tuple[int, int, int, int]:
     with pyproject_path.open("rb") as f:
         data = tomllib.load(f)
     raw_version = str(data.get("project", {}).get("version", "1.0.0"))
-    parts = [int(p) for p in raw_version.split(".")[:3]]
-    while len(parts) < 3:
-        parts.append(0)
-    return (parts[0], parts[1], parts[2], 0)
+    return parse_windows_version(raw_version)
 
 
 def write_version_info(output_path: Path, version_tuple: tuple[int, int, int, int]) -> None:
@@ -338,6 +383,12 @@ def main() -> None:
 
     for path in required_bundled:
         print(f"[INFO] Confirmed bundled resource: {path.relative_to(dist_bundle_dir)}")
+
+    forbidden_files = find_forbidden_package_files(dist_bundle_dir)
+    if forbidden_files:
+        print(f"[ERROR] Forbidden secret/config/temp files found in bundle: {forbidden_files}")
+        sys.exit(1)
+    print("[INFO] Confirmed no forbidden secret/config/temp files in bundle.")
 
     if os.name == "nt":
         duplicate_dlls = [

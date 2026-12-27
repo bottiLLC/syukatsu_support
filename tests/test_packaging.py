@@ -34,9 +34,47 @@ def test_app_version_matches_pyproject() -> None:
 
 
 def test_read_project_and_msix_versions() -> None:
-    """build.py と package_msix.py のバージョン変換が 4 桁 Windows 形式になることを検証します。"""
-    assert build.read_project_version(PROJECT_ROOT) == (2, 5, 0, 0)
-    assert package_msix.read_msix_version(PROJECT_ROOT) == "2.5.0.0"
+    """build.py と package_msix.py のバージョン変換が APP_VERSION と動的に一致し 4 桁 Windows 形式になることを検証します。"""
+    expected_tuple = build.parse_windows_version(APP_VERSION)
+    expected_str = ".".join(str(p) for p in expected_tuple)
+    assert build.read_project_version(PROJECT_ROOT) == expected_tuple
+    assert package_msix.read_msix_version(PROJECT_ROOT) == expected_str
+
+
+def test_version_parity_across_installer_and_appx_manifest() -> None:
+    """installer.iss および AppxManifest.xml のバージョンが APP_VERSION / pyproject.toml と一致することを検証します。"""
+    import re
+
+    iss_text = (PROJECT_ROOT / "installer.iss").read_text(encoding="utf-8")
+    match = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss_text)
+    assert match is not None
+    assert match.group(1) == APP_VERSION
+
+    ns = {"appx": "http://schemas.microsoft.com/appx/manifest/foundation/windows10"}
+    root = ET.parse(PROJECT_ROOT / "AppxManifest.xml").getroot()
+    identity = root.find("appx:Identity", ns)
+    assert identity is not None
+    assert identity.get("Version") == package_msix.read_msix_version(PROJECT_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("raw_version", "expected"),
+    [
+        ("2.5", (2, 5, 0, 0)),
+        ("2.5.0", (2, 5, 0, 0)),
+        ("2.5.0.1", (2, 5, 0, 1)),
+    ],
+)
+def test_parse_windows_version_valid(raw_version: str, expected: tuple[int, int, int, int]) -> None:
+    """2部/3部/4部の有効バージョン文字列が切り捨てなく 4 部タプルへ変換されることを検証します。"""
+    assert build.parse_windows_version(raw_version) == expected
+
+
+@pytest.mark.parametrize("raw_version", ["2.5.1rc1", "2.5.1.dev0", "2.70000.0", "1", "invalid"])
+def test_parse_windows_version_rejects_invalid(raw_version: str) -> None:
+    """プレリリース表記や uint16 範囲外などの不正バージョンが ValueError で拒否されることを検証します。"""
+    with pytest.raises(ValueError):
+        build.parse_windows_version(raw_version)
 
 
 def test_prepare_manifest_applies_env_and_version(
@@ -84,19 +122,31 @@ def test_prepare_manifest_applies_env_and_version(
 
 
 @pytest.mark.parametrize(
-    ("identity_name", "publisher", "expected"),
+    ("identity_name", "publisher", "publisher_display_name", "expected"),
     [
-        ("BottiLLC.SyukatsuSupport", "CN=BottiLLC", True),
-        ("BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", True),
-        ("12345BottiLLC.SyukatsuSupport", "BottiLLC", True),
-        ("", "CN=11111111-2222-3333-4444-555555555555", True),
-        ("12345BottiLLC.SyukatsuSupport", "", True),
-        ("12345BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", False),
+        ("BottiLLC.SyukatsuSupport", "CN=BottiLLC", "合同会社ぼっち", True),
+        ("bottillc.syukatsusupport", "CN=11111111-2222-3333-4444-555555555555", "合同会社ぼっち", True),
+        ("BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=bottillc", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "BottiLLC", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=   ", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=, O=Example", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", "", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", "   ", True),
+        ("", "CN=11111111-2222-3333-4444-555555555555", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "", "合同会社ぼっち", True),
+        ("12345BottiLLC.SyukatsuSupport", "CN=11111111-2222-3333-4444-555555555555", "合同会社ぼっち", False),
     ],
 )
-def test_is_placeholder_identity(identity_name: str, publisher: str, expected: bool) -> None:
-    """仮の Publisher/Identity が正しく検出されることを検証します。"""
-    assert package_msix.is_placeholder_identity(identity_name, publisher) is expected
+def test_is_placeholder_identity(
+    identity_name: str,
+    publisher: str,
+    publisher_display_name: str,
+    expected: bool,
+) -> None:
+    """仮の Publisher/Identity・空 CN・大小文字違い・空 PublisherDisplayName が正しく検出されることを検証します。"""
+    assert package_msix.is_placeholder_identity(identity_name, publisher, publisher_display_name) is expected
 
 
 def test_required_store_assets_exist_and_have_valid_png_headers() -> None:
@@ -165,6 +215,12 @@ def _create_valid_staging_dir(stage_dir: Path) -> None:
     flet_dir = stage_dir / "_internal" / "flet_client"
     flet_dir.mkdir(parents=True, exist_ok=True)
     (flet_dir / "flet.exe").write_bytes(b"MZ")
+    docx_dir = stage_dir / "_internal" / "docx" / "templates"
+    docx_dir.mkdir(parents=True, exist_ok=True)
+    (docx_dir / "default.docx").write_bytes(b"PK")
+    internal_assets = stage_dir / "_internal" / "assets"
+    internal_assets.mkdir(parents=True, exist_ok=True)
+    (internal_assets / "app.ico").write_bytes(b"\x00\x00\x01\x00")
 
     assets_dir = stage_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -240,6 +296,130 @@ def test_sanitize_staging_dir_and_opc_filename_validation(tmp_path: Path) -> Non
     assert removed == [invalid_dir]
     assert not invalid_dir.exists()
     package_msix.validate_staging_layout(stage_dir)
+
+
+@pytest.mark.parametrize(
+    "bad_rel_path",
+    [
+        "_internal/CONFIG.JSON",
+        "_internal/.ENV",
+        "_internal/.Secret.Key",
+        ".env.local",
+        "data/logs/app.log",
+        "certs/signing.pfx",
+        "certs/private.pem",
+        "_internal/__pycache__/mod.pyc",
+    ],
+)
+def test_forbidden_package_files_rejected_in_bundle_stage_and_archive(tmp_path: Path, bad_rel_path: str) -> None:
+    """大文字小文字違い・.env.*・ログ・証明書・__pycache__ が build/staging/archive 全段で拒否されることを検証します。"""
+    stage_dir = tmp_path / "stage"
+    _create_valid_staging_dir(stage_dir)
+    (stage_dir / "resources.pri").write_bytes(b"PRI")
+
+    # certifi CA bundle PEM は誤検知しないこと
+    certifi_pem = stage_dir / "_internal" / "certifi" / "cacert.pem"
+    certifi_pem.parent.mkdir(parents=True, exist_ok=True)
+    certifi_pem.write_text("CA CERT", encoding="utf-8")
+    assert build.find_forbidden_package_files(stage_dir) == []
+    package_msix.validate_staging_layout(stage_dir)
+
+    bad_file = stage_dir / bad_rel_path
+    bad_file.parent.mkdir(parents=True, exist_ok=True)
+    bad_file.write_text("secret", encoding="utf-8")
+
+    assert build.find_forbidden_package_files(stage_dir) == [bad_rel_path]
+    with pytest.raises(ValueError, match="Forbidden secret/config files"):
+        package_msix.validate_staging_layout(stage_dir)
+
+    bad_msix = tmp_path / "bad.msix"
+    with zipfile.ZipFile(bad_msix, "w") as zf:
+        for file_path in stage_dir.rglob("*"):
+            if file_path.is_file():
+                zf.write(file_path, file_path.relative_to(stage_dir).as_posix())
+    with pytest.raises(ValueError, match="Forbidden secret/config entries"):
+        package_msix.validate_msix_archive(bad_msix, require_pri=True)
+
+
+def test_validate_staging_layout_checks_required_files_version_and_path_traversal(tmp_path: Path) -> None:
+    """validate_staging_layout が必須同梱物・4部バージョン・Executable パストラバーサルを検証することを確かめます。"""
+    stage_dir = tmp_path / "stage"
+    _create_valid_staging_dir(stage_dir)
+
+    # Missing default.docx
+    (stage_dir / "_internal" / "docx" / "templates" / "default.docx").unlink()
+    with pytest.raises(ValueError, match=r"default\.docx"):
+        package_msix.validate_staging_layout(stage_dir)
+    (stage_dir / "_internal" / "docx" / "templates" / "default.docx").write_bytes(b"PK")
+
+    # Missing app.ico
+    (stage_dir / "_internal" / "assets" / "app.ico").unlink()
+    with pytest.raises(ValueError, match=r"app\.ico"):
+        package_msix.validate_staging_layout(stage_dir)
+    (stage_dir / "_internal" / "assets" / "app.ico").write_bytes(b"\x00\x00\x01\x00")
+
+    # Invalid 3-part Identity/@Version
+    manifest_path = stage_dir / "AppxManifest.xml"
+    original_xml = manifest_path.read_text(encoding="utf-8")
+    manifest_path.write_text(original_xml.replace('Version="2.5.0.0"', 'Version="2.5.0"'), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"Identity/@Version"):
+        package_msix.validate_staging_layout(stage_dir)
+
+    # Path traversal in Executable
+    manifest_path.write_text(
+        original_xml.replace('Executable="syukatsu-support.exe"', 'Executable="../evil.exe"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="escapes staging directory"):
+        package_msix.validate_staging_layout(stage_dir)
+
+
+def test_find_sdk_tool_sorts_versions_numerically(tmp_path: Path) -> None:
+    """find_sdk_tool が 10.0.9999.0 と 10.0.26100.0 を辞書順ではなく数値順で選択することを検証します。"""
+    old_tool = tmp_path / "10.0.9999.0" / "x64" / "MakeAppx.exe"
+    new_tool = tmp_path / "10.0.26100.0" / "x64" / "MakeAppx.exe"
+    old_tool.parent.mkdir(parents=True, exist_ok=True)
+    new_tool.parent.mkdir(parents=True, exist_ok=True)
+    old_tool.write_bytes(b"old")
+    new_tool.write_bytes(b"new")
+
+    found = package_msix.find_sdk_tool("MakeAppx.exe", kits_root=tmp_path)
+    assert found == new_tool
+
+
+def test_package_msix_strict_identity_fails_on_placeholder_and_missing_makepri(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """--strict-identity 指定時にプレースホルダ ID や MakePri.exe 不在でエラー終了することを検証します。"""
+    bundle_dir = tmp_path / "dist" / "syukatsu-support"
+    _create_valid_staging_dir(bundle_dir)
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    for asset_name in package_msix.REQUIRED_STORE_ASSETS:
+        (assets_dir / asset_name).write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "AppxManifest.xml").write_text(
+        (PROJECT_ROOT / "AppxManifest.xml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(package_msix, "__file__", str(tmp_path / "package_msix.py"))
+
+    # 1. Placeholder Publisher ("CN=") -> exit 1
+    monkeypatch.setenv("MSIX_PUBLISHER", "CN=")
+    with pytest.raises(SystemExit) as exc_info:
+        package_msix.main(["--strict-identity", "--stage-only"])
+    assert exc_info.value.code == 1
+
+    # 2. Valid identity but MakePri.exe missing -> exit 1 under --strict-identity
+    monkeypatch.setenv("MSIX_PUBLISHER", "CN=4DC4D844-FA8F-4A72-AD0A-F6FBF35D3407")
+    monkeypatch.setattr(package_msix, "find_makepri", lambda: None)
+    with pytest.raises(SystemExit) as exc_info2:
+        package_msix.main(["--strict-identity"])
+    assert exc_info2.value.code == 1
 
 
 def _build_minimal_pe64_dll(export_name: bytes, entry_bytes: bytes, signature_blob: bytes) -> bytes:

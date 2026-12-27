@@ -82,7 +82,6 @@ exclude = ["^build/", "^dist/"]
 module = [
     "flet.*",
     "flet_desktop",
-    "flet_desktop.*",
 ]
 ignore_missing_imports = true
 
