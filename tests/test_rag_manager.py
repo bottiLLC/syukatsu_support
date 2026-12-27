@@ -109,3 +109,254 @@ async def test_rag_manager_dialog_is_modal_and_dismiss_triggers_refresh() -> Non
     dialog._on_dialog_dismiss(MagicMock())
     assert dialog.dialog not in page.overlay
     page.run_task.assert_called_once_with(refresh_cb)
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_refresh_stores_syncs_file_count_and_preserves_rows_on_error() -> None:
+    """refresh_stores が選択中ストアの current_store_file_count を同期し、API エラー時は既存一覧を消去しないことを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+
+    def make_store(count: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            id="vs_sync",
+            name="SyncStore",
+            status="completed",
+            usage_bytes=100,
+            file_counts=SimpleNamespace(total=count),
+        )
+
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[make_store(1)])
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[])
+
+    dialog = RAGManagerDialog(page, rag_usecase)
+    await dialog.open()
+    dialog.current_store_id = "vs_sync"
+    dialog.current_store_file_count = 1
+
+    # 1 -> 0 updates guard count so deletion is permitted
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[make_store(0)])
+    await dialog.refresh_stores()
+    assert dialog.current_store_file_count == 0
+    await dialog._on_delete_store(MagicMock())
+    assert len(page.overlay) == 2
+
+    # 0 -> 1 updates guard count so deletion is blocked
+    dialog._close_sub_dialog(page.overlay[-1])
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[make_store(1)])
+    await dialog.refresh_stores()
+    assert dialog.current_store_file_count == 1
+    await dialog._on_delete_store(MagicMock())
+    assert dialog.status_text.value == "ファイルが登録されているVector Storeは削除できません。"
+
+    # API error preserves existing rows instead of showing Loaded 0
+    rag_usecase.list_vector_stores = AsyncMock(side_effect=RuntimeError("offline"))
+    await dialog.refresh_stores()
+    assert len(dialog.store_table.rows) == 1
+    assert "Loaded 0" not in str(dialog.status_text.value)
+    assert "Error:" in str(dialog.status_text.value)
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_refresh_stores_drops_stale_response_and_file_select_respects_busy() -> None:
+    """世代番号により古いストア一覧レスポンスが破棄され、ビジー中は _on_file_select が削除ボタンを有効化しないことを検証します。"""
+    import asyncio
+
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+
+    gate_old = asyncio.Event()
+    old_store = SimpleNamespace(
+        id="vs_old",
+        name="Old",
+        status="completed",
+        usage_bytes=0,
+        file_counts=SimpleNamespace(total=0),
+    )
+    new_store = SimpleNamespace(
+        id="vs_new",
+        name="New",
+        status="completed",
+        usage_bytes=0,
+        file_counts=SimpleNamespace(total=0),
+    )
+    call_idx = 0
+
+    async def fake_list() -> list[SimpleNamespace]:
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            await gate_old.wait()
+            return [old_store]
+        return [new_store]
+
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = fake_list
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[])
+
+    dialog = RAGManagerDialog(page, rag_usecase)
+    t1 = asyncio.create_task(dialog.refresh_stores())
+    await asyncio.sleep(0.01)
+    t2 = asyncio.create_task(dialog.refresh_stores())
+    await t2
+    gate_old.set()
+    await t1
+
+    assert len(dialog.store_table.rows) == 1
+    cell_content = dialog.store_table.rows[0].cells[1].content
+    assert isinstance(cell_content, ft.Text)
+    assert cell_content.value == "vs_new"
+
+    # Busy guard in _on_file_select
+    dialog.current_store_id = "vs_new"
+    dialog.file_table.rows = [
+        ft.DataRow(
+            cells=[
+                ft.DataCell(ft.Text("a.pdf")),
+                ft.DataCell(ft.Text("file_1")),
+                ft.DataCell(ft.Text("2026-01-01")),
+            ]
+        )
+    ]
+    dialog._is_busy = True
+    ev = MagicMock()
+    ev.control = dialog.file_table.rows[0]
+    ev.data = "true"
+    await dialog._on_file_select(ev)
+    assert dialog.del_file_btn.disabled is True
+
+
+@pytest.mark.asyncio
+async def test_rag_usecase_upload_cleans_up_orphans_on_failure_timeout_and_cancel() -> None:
+    """インデックス失敗・タイムアウト・CancelledError 時にリンク解除とストレージ削除を実行してから再送出することを検証します。"""
+    import asyncio
+
+    from openai import NotFoundError
+
+    from src.application.usecases.rag_usecase import RAGUseCase
+
+    for outcome in ("failed", "timed_out", "cancel"):
+        client = MagicMock()
+        client.upload_file = AsyncMock(return_value=SimpleNamespace(id="file_orphan"))
+        client.create_file_batch = AsyncMock(return_value=SimpleNamespace(id="batch_1"))
+        client.delete_file_from_store = AsyncMock(return_value=True)
+        client.delete_file = AsyncMock(return_value=True)
+        if outcome == "cancel":
+            client.poll_batch_status = AsyncMock(side_effect=asyncio.CancelledError())
+        else:
+            client.poll_batch_status = AsyncMock(return_value=outcome)
+
+        uc = RAGUseCase(client)
+        if outcome == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await uc.upload_and_index_file("doc.pdf", "vs_1")
+        else:
+            with pytest.raises(RuntimeError, match=outcome):
+                await uc.upload_and_index_file("doc.pdf", "vs_1")
+
+        client.delete_file_from_store.assert_awaited_once_with(vector_store_id="vs_1", file_id="file_orphan")
+        client.delete_file.assert_awaited_once_with(file_id="file_orphan")
+
+    # delete_file_from_store_and_storage tolerates NotFoundError on unlink
+    client2 = MagicMock()
+    client2.delete_file_from_store = AsyncMock(
+        side_effect=NotFoundError(message="gone", response=MagicMock(status_code=404, headers={}), body=None)
+    )
+    client2.delete_file = AsyncMock(return_value=True)
+    await RAGUseCase(client2).delete_file_from_store_and_storage("vs_1", "file_gone")
+    client2.delete_file.assert_awaited_once_with(file_id="file_gone")
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_close_cancels_active_tasks_and_delete_file_refreshes_on_error() -> None:
+    """ダイアログ閉鎖時に追跡中タスクと子ダイアログが掃除され、削除失敗時も refresh_stores が呼ばれることを検証します。"""
+    import asyncio
+
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[])
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[])
+    rag_usecase.delete_file_from_store_and_storage = AsyncMock(side_effect=RuntimeError("partial fail"))
+
+    dialog = RAGManagerDialog(page, rag_usecase)
+    await dialog.open()
+
+    started = asyncio.Event()
+    blocker = asyncio.Event()
+
+    async def long_task() -> None:
+        started.set()
+        await blocker.wait()
+
+    task = asyncio.create_task(long_task())
+    dialog._track_task(task)
+    await started.wait()
+
+    sub = ft.AlertDialog(modal=True, title=ft.Text("sub"))
+    dialog._open_sub_dialog(sub)
+    assert sub in page.overlay
+
+    dialog._close_dialog(MagicMock())
+    await asyncio.sleep(0.01)
+    assert task.cancelled()
+    assert sub not in page.overlay
+
+    # Partial delete failure still refreshes stores
+    dialog._is_closed = False
+    dialog.current_store_id = "vs_1"
+    dialog.selected_file_id = "file_1"
+    refresh_mock = AsyncMock()
+    dialog.refresh_stores = refresh_mock  # type: ignore[method-assign]
+
+    def run_sync(coro_fn: object, *args: object) -> None:
+        captured.append((coro_fn, args))
+
+    captured: list[tuple[object, tuple[object, ...]]] = []
+    page.run_task = run_sync
+    await dialog._on_delete_file(MagicMock())
+    dlg_confirm = page.overlay[-1]
+    yes_btn = next(a for a in dlg_confirm.actions if isinstance(a, ft.TextButton) and a.content == "はい")
+    assert callable(yes_btn.on_click)
+    yes_btn.on_click(MagicMock())  # type: ignore[call-arg]
+    assert len(captured) == 1
+    coro_fn, args = captured[0]
+    await coro_fn(*args)  # type: ignore[operator]
+    refresh_mock.assert_awaited_once()
+    assert "partial fail" in str(dialog.status_text.value)
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_refresh_noop_when_closed_and_secondary_cleanup_errors_preserve_original() -> None:
+    """閉鎖済みダイアログでの refresh_stores が通信・更新を行わず、クリーンアップ二次例外が元例外を上書きしないことを検証します。"""
+    import asyncio
+
+    from src.application.usecases.rag_usecase import RAGUseCase
+
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[])
+
+    dialog = RAGManagerDialog(page, rag_usecase)
+    dialog._is_closed = True
+    await dialog.refresh_stores()
+    rag_usecase.list_vector_stores.assert_not_awaited()
+    page.update.assert_not_called()
+
+    # Secondary exceptions during cleanup must NOT mask the original failure or CancelledError
+    for outcome in ("failed", "cancel"):
+        client = MagicMock()
+        client.upload_file = AsyncMock(return_value=SimpleNamespace(id="file_sec"))
+        client.create_file_batch = AsyncMock(return_value=SimpleNamespace(id="batch_sec"))
+        client.delete_file_from_store = AsyncMock(side_effect=RuntimeError("unlink secondary boom"))
+        client.delete_file = AsyncMock(side_effect=RuntimeError("delete secondary boom"))
+        if outcome == "cancel":
+            client.poll_batch_status = AsyncMock(side_effect=asyncio.CancelledError())
+            with pytest.raises(asyncio.CancelledError):
+                await RAGUseCase(client).upload_and_index_file("doc.pdf", "vs_1")
+        else:
+            client.poll_batch_status = AsyncMock(return_value="failed")
+            with pytest.raises(RuntimeError, match="failed"):
+                await RAGUseCase(client).upload_and_index_file("doc.pdf", "vs_1")

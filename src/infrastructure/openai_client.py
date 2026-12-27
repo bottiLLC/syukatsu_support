@@ -379,12 +379,12 @@ class OpenAIClient:
             return list(res.data)
 
     async def list_vector_stores(self, limit: int = 20) -> list[VectorStore]:
-        """Vector Store の一覧を取得します。"""
+        """Vector Store の一覧を取得します（通信エラー等は呼び出し元へ伝播します）。"""
         try:
             return await self._list_vector_stores_raw(limit=limit)
         except Exception as e:
             log.error("Failed to list vector stores", error=str(e))
-            return []
+            raise
 
     @resilient_api_call()
     async def create_vector_store(self, name: str) -> VectorStore:
@@ -426,15 +426,17 @@ class OpenAIClient:
 
     @resilient_api_call()
     async def upload_file(self, file_path: str, purpose: FilePurpose = "assistants") -> FileObject:
-        """ローカルファイルを OpenAI Storage にアップロードします。"""
+        """ローカルファイルをスレッドプール経由で読み込み、OpenAI Storage にアップロードします。"""
         path_obj = Path(file_path)
-        if not path_obj.exists():
-            raise FileNotFoundError(f"File not found: {file_path}")
 
+        def _read_upload_bytes(target: Path) -> bytes:
+            if not target.exists():
+                raise FileNotFoundError(f"File not found: {target}")
+            return target.read_bytes()
+
+        file_bytes = await asyncio.to_thread(_read_upload_bytes, path_obj)
         async with self._get_client() as client:
-            with path_obj.open("rb") as f:
-                res = await client.files.create(file=f, purpose=purpose)
-            return res
+            return await client.files.create(file=(path_obj.name, file_bytes), purpose=purpose)
 
     @resilient_api_call()
     async def delete_file(self, file_id: str) -> bool:

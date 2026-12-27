@@ -195,6 +195,8 @@ class AppState:
         self.rag_usecase: RAGUseCase | None = None
         self.cancel_event: asyncio.Event = asyncio.Event()
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._vs_refresh_seq: int = 0
+        self._submitting_preset: bool = False
 
         if self.config.api_key:
             self.init_client()
@@ -233,9 +235,14 @@ class AppState:
             self.client = OpenAIClient(self.config.api_key)
             self.llm_usecase = LLMUseCase(self.client)
             self.rag_usecase = RAGUseCase(self.client)
-            task = asyncio.create_task(self.refresh_vector_stores())
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                task = loop.create_task(self.refresh_vector_stores())
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
 
     def save_config(self) -> None:
         """現在のユーザー設定を永続化ファイルに保存します（失敗時は例外を送出）。"""
@@ -308,8 +315,12 @@ class AppState:
         """接続された OpenAI アカウントから Vector Store 一覧を取得・更新します。"""
         if not self.rag_usecase:
             return
+        self._vs_refresh_seq += 1
+        seq = self._vs_refresh_seq
         try:
             stores = await self.rag_usecase.list_vector_stores()
+            if seq != self._vs_refresh_seq:
+                return
             values = [f"{s.name} ({s.id})" if getattr(s, "name", None) else getattr(s, "id", "") for s in stores]
             if self.on_vs_updated:
                 res = self.on_vs_updated(values)
@@ -317,6 +328,24 @@ class AppState:
                     await res
         except Exception as e:
             log.error("Failed to fetch vector stores", error=str(e))
+
+    async def shutdown(self, *, cancel_timeout: float = 2.0) -> None:
+        """ウィンドウ終了・切断時に進行中の生成およびバックグラウンドタスクをタイムアウト付きで中断します。"""
+        if self.is_processing:
+            try:
+                await asyncio.wait_for(self.cancel_generation(), timeout=cancel_timeout)
+            except (TimeoutError, Exception) as err:
+                log.warning("終了時の生成キャンセルがタイムアウトまたは失敗しました", error=str(err))
+        tasks = list(self._background_tasks)
+        self._background_tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            try:
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1.0)
+            except TimeoutError:
+                log.warning("終了時のバックグラウンドタスク待機がタイムアウトしました")
 
     async def set_view_mode(self, mode: ViewMode) -> None:
         """UI表示モードを切り替えて設定を保存します。"""
@@ -392,38 +421,41 @@ class AppState:
 
     async def handle_preset_submit(self, mode_name: str) -> None:
         """シンプルモードのプリセットボタンからワンクリックで定型分析を実行します。"""
-        if self.is_processing:
+        if self.is_processing or self._submitting_preset:
             return
+        self._submitting_preset = True
+        try:
+            if self.prompt_manager.load_error:
+                await self._notify_error("プロンプト読み込みエラー", self.prompt_manager.load_error)
+                return
 
-        if self.prompt_manager.load_error:
-            await self._notify_error("プロンプト読み込みエラー", self.prompt_manager.load_error)
-            return
+            if not self.config.active_pdf_path:
+                await self._notify_error(
+                    "PDFファイル未選択",
+                    "分析対象の有価証券報告書 (PDF) が選択されていません。\n先に「STEP 2」でPDFファイルを指定してください。",
+                )
+                return
 
-        if not self.config.active_pdf_path:
-            await self._notify_error(
-                "PDFファイル未選択",
-                "分析対象の有価証券報告書 (PDF) が選択されていません。\n先に「STEP 2」でPDFファイルを指定してください。",
+            # かんたんモードではボタン押下ごとに新規チャット（過去のコンテキストおよびログ表示の消去）を開始
+            await self.clear_context()
+
+            # シンプルモード初期値の適用
+            if self.config.view_mode == ViewMode.SIMPLE:
+                self.config.model = AppConfigDefaults.DEFAULT_MODEL
+                self.config.reasoning_effort = AppConfigDefaults.DEFAULT_REASONING
+
+            sys_prompt = self.get_system_prompt(mode_name)
+            if not sys_prompt:
+                await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
+                return
+
+            user_query = (
+                "Analyze the attached Annual Securities Report (PDF) per the developer instructions "
+                "and write the report in Japanese with exact page and section citations."
             )
-            return
-
-        # かんたんモードではボタン押下ごとに新規チャット（過去のコンテキストおよびログ表示の消去）を開始
-        await self.clear_context()
-
-        # シンプルモード初期値の適用
-        if self.config.view_mode == ViewMode.SIMPLE:
-            self.config.model = AppConfigDefaults.DEFAULT_MODEL
-            self.config.reasoning_effort = AppConfigDefaults.DEFAULT_REASONING
-
-        sys_prompt = self.get_system_prompt(mode_name)
-        if not sys_prompt:
-            await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
-            return
-
-        user_query = (
-            "Analyze the attached Annual Securities Report (PDF) per the developer instructions "
-            "and write the report in Japanese with exact page and section citations."
-        )
-        await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
+            await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
+        finally:
+            self._submitting_preset = False
 
     async def handle_submit(
         self,

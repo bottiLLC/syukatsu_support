@@ -86,9 +86,28 @@ class SyukatsuSupportApp:
         self.current_ai_message: ft.Markdown | None = None
         self.last_ai_message: ft.Markdown | None = None
         self.current_ai_text: str = ""
+        self._rag_dialog_open: bool = False
+        self._is_picking_pdf: bool = False
+        self._pending_submit: bool = False
+        self._pending_reload: bool = False
+
+        self.page.on_disconnect = self._on_disconnect
+        if getattr(self.page, "window", None) is not None:
+            self.page.window.on_event = self._on_window_event
 
         self._build_ui()
         self.page.run_task(self._sync_from_state)
+
+    def _on_window_event(self, e: Any) -> None:
+        """ウィンドウクローズ時に進行中の生成とバックグラウンドタスクを中断します。"""
+        event_type = getattr(e, "type", None)
+        event_data = str(getattr(e, "data", "")).lower()
+        if event_type == ft.WindowEventType.CLOSE or event_data == "close":
+            self.page.run_task(self.state.shutdown)
+
+    def _on_disconnect(self, _e: Any) -> None:
+        """UIセッション切断時に進行中の生成とバックグラウンドタスクを中断します。"""
+        self.page.run_task(self.state.shutdown)
 
     def _build_ui(self) -> None:
         """メイン画面の各コンポーネントをレイアウトに配置します。"""
@@ -207,15 +226,21 @@ class SyukatsuSupportApp:
 
     async def _on_pick_pdf(self, _e: ft.Event[Any]) -> None:
         """ファイルピッカーを起動し、有価証券報告書 (PDF) を指定します。"""
-        file_picker = ft.FilePicker()
-        files = await file_picker.pick_files(
-            dialog_title="有価証券報告書 (PDF) を選択",
-            file_type=ft.FilePickerFileType.CUSTOM,
-            allowed_extensions=["pdf"],
-            allow_multiple=False,
-        )
-        if files and files[0].path:
-            await self.state.set_active_pdf(files[0].path)
+        if self._is_picking_pdf:
+            return
+        self._is_picking_pdf = True
+        try:
+            file_picker = ft.FilePicker()
+            files = await file_picker.pick_files(
+                dialog_title="有価証券報告書 (PDF) を選択",
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=["pdf"],
+                allow_multiple=False,
+            )
+            if files and files[0].path:
+                await self.state.set_active_pdf(files[0].path)
+        finally:
+            self._is_picking_pdf = False
 
     async def _on_clear_pdf(self, _e: ft.Event[Any]) -> None:
         """選択中の有価証券報告書 (PDF) を解除します。"""
@@ -607,17 +632,31 @@ class SyukatsuSupportApp:
 
     async def _start_generation(self) -> None:
         """分析リクエストを開始し、非同期タスクとして実行します。"""
-        if self.state.is_processing:
+        if self.state.is_processing or self._pending_submit:
             return
 
-        await self._sync_to_state()
-        user_input = (self.input_field.value or "").strip()
-        system_prompt = (self.sys_prompt_field.value or "").strip()
+        self._pending_submit = True
+        try:
+            await self._sync_to_state()
+            user_input = (self.input_field.value or "").strip()
+            system_prompt = (self.sys_prompt_field.value or "").strip()
 
-        if user_input:
-            self.input_field.value = ""
-            self.page.update()
-            self.page.run_task(self.state.handle_submit, user_input, system_prompt)
+            if user_input:
+                self.input_field.value = ""
+                self.page.update()
+
+                async def _run_submit() -> None:
+                    try:
+                        await self.state.handle_submit(user_input, system_prompt)
+                    finally:
+                        self._pending_submit = False
+
+                self.page.run_task(_run_submit)
+                return
+            self._pending_submit = False
+        except Exception:
+            self._pending_submit = False
+            raise
 
     async def _on_submit_text(self, _e: ft.Event[ft.TextField]) -> None:
         """入力欄での Shift+Enter / Enter 送信イベントを処理します。"""
@@ -633,15 +672,39 @@ class SyukatsuSupportApp:
 
     async def _on_reload_response(self, _e: ft.Event[ft.Button]) -> None:
         """再読み込みボタン押下イベントを処理し、追加課金なしで直前回答を取得・再開します。"""
-        self.page.run_task(self.state.reload_last_response)
+        if self.state.is_processing or self._pending_reload:
+            return
+        self._pending_reload = True
+
+        async def _run_reload() -> None:
+            try:
+                await self.state.reload_last_response()
+            finally:
+                self._pending_reload = False
+
+        self.page.run_task(_run_reload)
 
     async def _on_open_rag_manager(self, _e: ft.Event[ft.Button]) -> None:
         """ナレッジベース管理画面ダイアログを開きます。"""
+        if self._rag_dialog_open:
+            return
         from src.ui.rag_manager import show_rag_manager
 
-        await self.state.update_api_key((self.api_key_field.value or "").strip(), silent=True)
+        entered_key = (self.api_key_field.value or "").strip()
+        if entered_key and entered_key != (self.state.config.api_key or ""):
+            await self.state.update_api_key(entered_key, silent=True)
         if not self.state.config.api_key or not self.state.client or not self.state.rag_usecase:
             await self._show_error("エラー", "API Keyを登録してください。")
             return
 
-        await show_rag_manager(self.page, self.state.rag_usecase, self.state.refresh_vector_stores)
+        self._rag_dialog_open = True
+
+        async def _on_rag_closed() -> None:
+            self._rag_dialog_open = False
+            await self.state.refresh_vector_stores()
+
+        try:
+            await show_rag_manager(self.page, self.state.rag_usecase, _on_rag_closed)
+        except Exception:
+            self._rag_dialog_open = False
+            raise

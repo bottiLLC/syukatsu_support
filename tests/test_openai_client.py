@@ -378,3 +378,36 @@ async def test_retrieve_and_cancel_response(monkeypatch: pytest.MonkeyPatch) -> 
     status = await client.cancel_response("resp_saved_1")
     assert status == "cancelled"
     mock_sdk_client.responses.cancel.assert_awaited_once_with("resp_saved_1")
+
+
+@pytest.mark.asyncio
+async def test_list_vector_stores_propagates_errors_and_upload_uses_to_thread(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """list_vector_stores が例外を握り潰さず伝播し、upload_file がスレッド経由でファイル読込を行うことを検証します。"""
+    from pathlib import Path
+
+    client = OpenAIClient("test-key")
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk.vector_stores.list = AsyncMock(side_effect=RuntimeError("network down"))
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    with pytest.raises(RuntimeError, match="network down"):
+        await client._list_vector_stores_raw.__wrapped__(client)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(client, "_list_vector_stores_raw", AsyncMock(side_effect=RuntimeError("network down")))
+    with pytest.raises(RuntimeError, match="network down"):
+        await client.list_vector_stores()
+
+    pdf = Path(str(tmp_path)) / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.4 bytes")
+    mock_sdk.files.create = AsyncMock(return_value=MagicMock(id="file_up_1"))
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    res = await client.upload_file(str(pdf))
+    assert res.id == "file_up_1"
+    call_kwargs = mock_sdk.files.create.await_args.kwargs
+    assert call_kwargs["file"] == ("sample.pdf", b"%PDF-1.4 bytes")

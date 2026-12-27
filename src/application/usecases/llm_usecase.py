@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncGenerator
+from typing import Any
 
 import structlog
 
@@ -57,10 +58,16 @@ async def _iter_with_cancel(
                 break
             yield event
         finally:
+            pending_cleanup: list[asyncio.Task[Any]] = []
             if not next_task.done():
                 next_task.cancel()
+                pending_cleanup.append(next_task)
             if not cancel_task.done():
                 cancel_task.cancel()
+                pending_cleanup.append(cancel_task)
+            if pending_cleanup:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(asyncio.gather(*pending_cleanup, return_exceptions=True))
 
 
 class LLMUseCase:
@@ -91,9 +98,12 @@ class LLMUseCase:
             yield StreamStatusNotice(message=start_msg)
 
             stream = self.client.stream_analysis(payload)
-            async with contextlib.aclosing(stream):
+            try:
                 async for event in _iter_with_cancel(stream, cancel_event):
                     yield event
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(stream.aclose())
 
         except Exception as e:
             log.exception("LLM stream failed", error=str(e))
@@ -113,9 +123,12 @@ class LLMUseCase:
         """既存のバックグラウンドレスポンスストリームを無課金で再開します。"""
         try:
             stream = self.client.resume_response_stream(response_id, starting_after=starting_after)
-            async with contextlib.aclosing(stream):
+            try:
                 async for event in _iter_with_cancel(stream, cancel_event):
                     yield event
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(stream.aclose())
         except Exception as e:
             log.exception("LLM resume stream failed", error=str(e))
             yield StreamError(message=str(e))

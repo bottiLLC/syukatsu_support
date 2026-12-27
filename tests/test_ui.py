@@ -482,3 +482,49 @@ async def test_ui_ai_replace_after_info_replaces_in_place_and_reloadable_enables
     md_after = [c for c in app.chat_list.controls if isinstance(c, ft.Markdown)]
     assert len(md_after) == 1
     assert md_after[0].value == "# 復元済み"
+
+
+@pytest.mark.asyncio
+async def test_ui_modal_on_dismiss_rag_reentrancy_and_window_close_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """全モーダルの on_dismiss による overlay 除去、RAG 多重起動ガード、ウィンドウクローズ時の shutdown 呼出を検証します。"""
+    from src.ui.dialogs import (
+        open_about_dialog,
+        open_api_key_dialog,
+        open_clear_context_dialog,
+        open_save_format_dialog,
+    )
+
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    for dlg in (
+        open_api_key_dialog(page, "sk-1", on_save=AsyncMock(), on_validation_error=AsyncMock()),
+        open_clear_context_dialog(page, on_confirm=AsyncMock()),
+        open_save_format_dialog(page, on_select_format=AsyncMock()),
+        open_about_dialog(page),
+    ):
+        assert dlg in page.overlay
+        assert callable(dlg.on_dismiss)
+        dlg.on_dismiss(MagicMock())  # type: ignore[call-arg]
+        assert dlg not in page.overlay
+
+    state = AppState()
+    state.config.api_key = "sk-test-key"
+    state.client = MagicMock()
+    state.rag_usecase = MagicMock()
+    app = SyukatsuSupportApp(page, state)
+
+    show_mock = AsyncMock()
+    monkeypatch.setattr("src.ui.rag_manager.show_rag_manager", show_mock)
+    app.api_key_field.value = "sk-test-key"
+    await app._on_open_rag_manager(MagicMock())
+    await app._on_open_rag_manager(MagicMock())
+    show_mock.assert_awaited_once()
+
+    # Window close triggers shutdown
+    page.run_task.reset_mock()
+    app._on_window_event(MagicMock(type=ft.WindowEventType.CLOSE, data="close"))
+    page.run_task.assert_called_once_with(state.shutdown)

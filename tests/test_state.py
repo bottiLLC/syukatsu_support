@@ -709,3 +709,82 @@ async def test_cancel_generation_dispatches_once_and_llm_usecase_exits_immediate
     ev.set()
     await asyncio.wait_for(task, timeout=1.0)
     uc_client.cancel_response.assert_not_awaited()
+
+
+def test_app_state_init_with_saved_api_key_outside_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """イベントループ外で保存済み API キーが存在する状態でも AppState() が RuntimeError なく初期化できることを検証します。"""
+    from src.models import UserConfig
+
+    monkeypatch.setattr("src.state.ConfigManager.load", lambda: UserConfig(api_key="sk-saved-sync-key"))
+    state = AppState()
+    assert state.client is not None
+    assert state.rag_usecase is not None
+
+
+@pytest.mark.asyncio
+async def test_refresh_vector_stores_drops_stale_and_shutdown_cancels_tasks() -> None:
+    """refresh_vector_stores の世代番号制御、preset 二重送信防止、shutdown のキャンセル処理を検証します。"""
+    import asyncio
+    from types import SimpleNamespace
+
+    state = AppState()
+    for bg in list(state._background_tasks):
+        bg.cancel()
+    state._background_tasks.clear()
+    gate = asyncio.Event()
+    calls = 0
+
+    async def fake_list() -> list[SimpleNamespace]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await gate.wait()
+            return [SimpleNamespace(id="vs_old", name="Old")]
+        return [SimpleNamespace(id="vs_new", name="New")]
+
+    mock_rag = MagicMock()
+    mock_rag.list_vector_stores = fake_list
+    state.rag_usecase = mock_rag
+
+    updated: list[list[str]] = []
+
+    async def cap_vs(vals: list[str]) -> None:
+        updated.append(vals)
+
+    state.on_vs_updated = cap_vs
+
+    t1 = asyncio.create_task(state.refresh_vector_stores())
+    await asyncio.sleep(0.01)
+    t2 = asyncio.create_task(state.refresh_vector_stores())
+    await t2
+    gate.set()
+    await t1
+
+    assert updated == [["New (vs_new)"]]
+
+    # Shutdown cancels active generation and background task
+    bg_blocker = asyncio.Event()
+    bg_task = asyncio.create_task(bg_blocker.wait())
+    state._background_tasks.add(bg_task)
+    state.is_processing = True
+    state._active_response_id = "resp_shut"
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    await state.shutdown()
+    mock_client.cancel_response.assert_awaited_once_with("resp_shut")
+    assert bg_task.cancelled()
+
+    # Hanging cancel_response must not block shutdown past cancel_timeout
+    hang_event = asyncio.Event()
+
+    async def hanging_cancel(_resp_id: str) -> str | None:
+        await hang_event.wait()
+        return None
+
+    state.is_processing = True
+    state._cancel_dispatched = False
+    state._active_response_id = "resp_hang"
+    mock_client.cancel_response = hanging_cancel
+    await asyncio.wait_for(state.shutdown(cancel_timeout=0.05), timeout=1.0)

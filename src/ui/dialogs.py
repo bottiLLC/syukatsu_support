@@ -96,9 +96,16 @@ def open_api_key_dialog(
 ) -> ft.AlertDialog:
     """シンプルモード向けの API キー設定ダイアログを表示します。"""
 
+    saving = False
+
     async def save_key() -> None:
+        nonlocal saving
+        if saving:
+            return
+        saving = True
         val = key_input.value.strip() if key_input.value else ""
         if not val:
+            saving = False
             await on_validation_error("入力エラー", "APIキーを入力してください。")
             return
         _close_and_remove_dialog(page, dlg)
@@ -107,11 +114,18 @@ def open_api_key_dialog(
     def close_dialog(_ev: ft.Event[ft.TextButton]) -> None:
         _close_and_remove_dialog(page, dlg)
 
+    def on_dismiss_dlg(_ev: ft.Event[ft.DialogControl]) -> None:
+        if dlg in page.overlay:
+            page.overlay.remove(dlg)
+            page.update()
+
     def on_submit_key(_ev: ft.Event[ft.TextField]) -> None:
-        page.run_task(save_key)
+        if not saving:
+            page.run_task(save_key)
 
     def on_click_save(_ev: ft.Event[ft.Button]) -> None:
-        page.run_task(save_key)
+        if not saving:
+            page.run_task(save_key)
 
     key_input = ft.TextField(
         label="OpenAI APIキー",
@@ -148,6 +162,7 @@ def open_api_key_dialog(
             ft.TextButton("キャンセル", on_click=close_dialog),
         ],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=on_dismiss_dlg,
     )
     page.overlay.append(dlg)
     dlg.open = True
@@ -158,12 +173,23 @@ def open_api_key_dialog(
 def open_clear_context_dialog(page: ft.Page, on_confirm: Callable[[], Awaitable[Any]]) -> ft.AlertDialog:
     """セッションコンテキスト消去の確認ダイアログを表示します。"""
 
+    triggered = False
+
     def confirm_clear(_ev: ft.Event[ft.TextButton]) -> None:
+        nonlocal triggered
+        if triggered:
+            return
+        triggered = True
         page.run_task(on_confirm)
         _close_and_remove_dialog(page, dlg)
 
     def cancel_clear(_ev: ft.Event[ft.TextButton]) -> None:
         _close_and_remove_dialog(page, dlg)
+
+    def on_dismiss_dlg(_ev: ft.Event[ft.DialogControl]) -> None:
+        if dlg in page.overlay:
+            page.overlay.remove(dlg)
+            page.update()
 
     dlg = ft.AlertDialog(
         modal=True,
@@ -174,6 +200,7 @@ def open_clear_context_dialog(page: ft.Page, on_confirm: Callable[[], Awaitable[
             ft.TextButton("いいえ", on_click=cancel_clear),
         ],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=on_dismiss_dlg,
     )
     page.overlay.append(dlg)
     dlg.open = True
@@ -238,16 +265,31 @@ def open_save_format_dialog(
 ) -> ft.AlertDialog:
     """レポート出力形式（Word / テキスト）の選択ダイアログを表示します。"""
 
+    triggered = False
+
     def close_format_dlg(_ev: ft.Event[ft.TextButton]) -> None:
         _close_and_remove_dialog(page, dlg)
 
     def select_docx(_ev: ft.Event[ft.Button]) -> None:
+        nonlocal triggered
+        if triggered:
+            return
+        triggered = True
         _close_and_remove_dialog(page, dlg)
         page.run_task(on_select_format, "docx")
 
     def select_txt(_ev: ft.Event[ft.Button]) -> None:
+        nonlocal triggered
+        if triggered:
+            return
+        triggered = True
         _close_and_remove_dialog(page, dlg)
         page.run_task(on_select_format, "txt")
+
+    def on_dismiss_dlg(_ev: ft.Event[ft.DialogControl]) -> None:
+        if dlg in page.overlay:
+            page.overlay.remove(dlg)
+            page.update()
 
     dlg = ft.AlertDialog(
         modal=True,
@@ -261,6 +303,7 @@ def open_save_format_dialog(
             ft.TextButton("キャンセル", on_click=close_format_dlg),
         ],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=on_dismiss_dlg,
     )
     page.overlay.append(dlg)
     dlg.open = True
@@ -273,6 +316,11 @@ def open_about_dialog(page: ft.Page) -> ft.AlertDialog:
 
     def close_dlg(_ev: ft.Event[ft.TextButton]) -> None:
         _close_and_remove_dialog(page, dlg)
+
+    def on_dismiss_dlg(_ev: ft.Event[ft.DialogControl]) -> None:
+        if dlg in page.overlay:
+            page.overlay.remove(dlg)
+            page.update()
 
     dlg = ft.AlertDialog(
         modal=True,
@@ -314,6 +362,7 @@ def open_about_dialog(page: ft.Page) -> ft.AlertDialog:
         ),
         actions=[ft.TextButton("閉じる", on_click=close_dlg)],
         actions_alignment=ft.MainAxisAlignment.END,
+        on_dismiss=on_dismiss_dlg,
     )
     page.overlay.append(dlg)
     dlg.open = True

@@ -5,9 +5,11 @@ UI層とインフラ層の結合を疎にし、Vector StoreおよびStorageフ�
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import structlog
+from openai import NotFoundError
 from openai.types.vector_store import VectorStore
 
 from src.infrastructure.openai_client import OpenAIClient
@@ -67,21 +69,44 @@ class RAGUseCase:
     async def upload_and_index_file(self, file_path: str, store_id: str) -> None:
         """ファイルをストレージにアップロードし、Vector Store へ関連付け（インデックス）します。"""
         f_obj = await self.client.upload_file(file_path=file_path)
+        batch_created = False
         try:
             batch = await self.client.create_file_batch(vector_store_id=store_id, file_ids=[f_obj.id])
-        except Exception:
+            batch_created = True
+            status = await self.client.poll_batch_status(vector_store_id=store_id, batch_id=batch.id)
+            if status != "completed":
+                raise RuntimeError(f"Vector Store へのインデックス処理が失敗しました (status={status})")
+        except BaseException:
+            if batch_created:
+                try:
+                    await asyncio.shield(self.client.delete_file_from_store(vector_store_id=store_id, file_id=f_obj.id))
+                except NotFoundError:
+                    pass
+                except Exception as unlink_err:
+                    log.warning(
+                        "Vector Store からのリンク解除クリーンアップに失敗しました",
+                        store_id=store_id,
+                        file_id=f_obj.id,
+                        error=str(unlink_err),
+                    )
             try:
-                await self.client.delete_file(file_id=f_obj.id)
+                await asyncio.shield(self.client.delete_file(file_id=f_obj.id))
+            except NotFoundError:
+                pass
             except Exception as cleanup_err:
                 log.warning(
                     "アップロード済みファイルのクリーンアップに失敗しました", file_id=f_obj.id, error=str(cleanup_err)
                 )
             raise
-        status = await self.client.poll_batch_status(vector_store_id=store_id, batch_id=batch.id)
-        if status != "completed":
-            raise RuntimeError(f"Vector Store へのインデックス処理が失敗しました (status={status})")
 
     async def delete_file_from_store_and_storage(self, store_id: str, file_id: str) -> None:
         """Vector Store からファイルのリンクを解除し、物理ストレージからも削除します。"""
-        await self.client.delete_file_from_store(vector_store_id=store_id, file_id=file_id)
+        try:
+            await self.client.delete_file_from_store(vector_store_id=store_id, file_id=file_id)
+        except NotFoundError:
+            log.info(
+                "Vector Store 上のファイルリンクは既に削除済みです",
+                store_id=store_id,
+                file_id=file_id,
+            )
         await self.client.delete_file(file_id=file_id)
