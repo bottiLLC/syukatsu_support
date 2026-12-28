@@ -32,7 +32,9 @@ from src.models import (
     StreamError,
     StreamResponseCreated,
     StreamResult,
+    StreamTextDelta,
     StreamUsage,
+    ViewMode,
 )
 from src.state import AppState, build_input_messages
 
@@ -788,3 +790,156 @@ async def test_refresh_vector_stores_drops_stale_and_shutdown_cancels_tasks() ->
     state._active_response_id = "resp_hang"
     mock_client.cancel_response = hanging_cancel
     await asyncio.wait_for(state.shutdown(cancel_timeout=0.05), timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_cancel_generation_race_and_disconnect_still_cancels_server() -> None:
+    """cancel_event.set() 後の通知 await 中に _active_response_id がクリアされたり通知が例外送出しても cancel_response が呼ばれることを検証します。"""
+    state = AppState()
+    state.is_processing = True
+    state._active_response_id = "resp_race_1"
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    async def notify_clears_and_fails(_text: str, _tag: str) -> None:
+        state._active_response_id = None
+        raise RuntimeError("page disconnected")
+
+    state.on_text_delta = notify_clears_and_fails
+    await state.cancel_generation()
+    mock_client.cancel_response.assert_awaited_once_with("resp_race_1")
+
+
+@pytest.mark.asyncio
+async def test_early_cancel_before_response_created_cancels_on_server() -> None:
+    """response.created 到達前にキャンセルされた場合でも、ID受信直後に cancel_response を呼びロールバックすることを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.last_response_id = "resp_prev"
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    async def early_cancel_stream(
+        _payload: ResponseRequestPayload, cancel_event: object
+    ) -> AsyncGenerator[StreamResult]:
+        # Simulate user pressing Stop before response.created arrives
+        state.cancel_event.set()
+        yield StreamResponseCreated(response_id="resp_early_1")
+        yield StreamTextDelta(delta="should not appear")
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = early_cancel_stream
+    state.llm_usecase = mock_usecase
+
+    logged: list[tuple[str, str]] = []
+
+    async def cap_text(text: str, tag: str) -> None:
+        logged.append((tag, text))
+
+    state.on_text_delta = cap_text
+    await state.handle_submit("質問", "dev", show_user_prompt=False)
+
+    mock_client.cancel_response.assert_awaited_once_with("resp_early_1")
+    assert state.config.last_response_id == "resp_prev"
+    assert state.reloadable_response_id is None
+    assert not any(tag == "ai" for tag, _ in logged)
+
+
+@pytest.mark.asyncio
+async def test_handle_preset_submit_prevalidates_before_clear_context(tmp_path: Path) -> None:
+    """APIキー未設定・PDF不在・プロンプト不在時に clear_context が呼ばれないことを検証します。"""
+    state = AppState()
+    cleared = False
+
+    async def mark_cleared() -> None:
+        nonlocal cleared
+        cleared = True
+
+    state.on_clear_text = mark_cleared
+    state.on_error = AsyncMock()
+    state.config.last_response_id = "resp_keep"
+
+    # 1. Missing API key
+    state.config.api_key = None
+    state.client = None
+    pdf = tmp_path / "ok.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    state.config.active_pdf_path = str(pdf)
+    await state.handle_preset_submit("財務分析")
+    assert cleared is False
+    assert state.config.last_response_id == "resp_keep"
+
+    # 2. Missing PDF file on disk
+    state.config.api_key = "sk-test-123"
+    state.client = MagicMock()
+    state.config.active_pdf_path = str(tmp_path / "missing.pdf")
+    await state.handle_preset_submit("財務分析")
+    assert cleared is False
+    assert state.config.last_response_id == "resp_keep"
+
+    # 3. Missing prompt mode
+    state.config.active_pdf_path = str(pdf)
+    await state.handle_preset_submit("存在しないモード")
+    assert cleared is False
+    assert state.config.last_response_id == "resp_keep"
+
+
+@pytest.mark.asyncio
+async def test_simple_mode_forces_direct_without_mutating_rag_config(tmp_path: Path) -> None:
+    """シンプルモードでは保存済み RAG 設定を上書きせず、リクエスト構築時に常に DIRECT 扱いとすることを検証します。"""
+    pdf = tmp_path / "report.pdf"
+    pdf.write_bytes(b"%PDF-1.4 dummy")
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.analysis_method = AnalysisMethod.RAG
+    state.config.use_file_search = True
+    state.config.current_vector_store_id = "Store (vs_old)"
+    state.config.active_pdf_path = str(pdf)
+
+    captured_payloads: list[ResponseRequestPayload] = []
+
+    mock_client = MagicMock()
+    mock_client.upload_file = AsyncMock(return_value=MagicMock(id="file_pdf_1"))
+    state.client = mock_client
+
+    async def fake_stream(payload: ResponseRequestPayload, _cancel: object) -> AsyncGenerator[StreamResult]:
+        captured_payloads.append(payload)
+        yield StreamResponseCreated(response_id=f"resp_{len(captured_payloads)}")
+        yield StreamUsage(input_tokens=10, output_tokens=5, total_tokens=15)
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = fake_stream
+    state.llm_usecase = mock_usecase
+
+    # Turn 1 & Turn 2 follow-up
+    await state.handle_submit("1回目", "dev", show_user_prompt=False)
+    await state.handle_submit("2回目", "dev", show_user_prompt=False)
+
+    assert len(captured_payloads) == 2
+    assert all(p.tools is None for p in captured_payloads)
+    # Saved Advanced RAG settings must remain intact
+    assert state.config.analysis_method == AnalysisMethod.RAG
+    assert state.config.use_file_search is True
+
+
+@pytest.mark.asyncio
+async def test_update_api_key_blocked_while_processing() -> None:
+    """生成中は update_api_key がクライアント・APIキーを変更しないことを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-initial"
+    state.is_processing = True
+    errors: list[tuple[str, str]] = []
+
+    async def cap_err(title: str, msg: str) -> None:
+        errors.append((title, msg))
+
+    state.on_error = cap_err
+    await state.update_api_key("sk-changed")
+
+    assert state.config.api_key == "sk-initial"
+    assert len(errors) == 1
+    assert errors[0][0] == "処理中です"

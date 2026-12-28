@@ -30,10 +30,6 @@ if is_frozen() and os.name == "nt" and not is_msix_packaged():
     os.environ.setdefault("FLET_APP_RELAUNCH_DISPLAY_NAME", "SYUKATSU Support")
     os.environ.setdefault("FLET_APP_RELAUNCH_ICON", f"{sys.executable},0")
 
-import flet as ft
-
-from src.app import main
-
 
 def run_smoke_test(report_path: Path | None = None) -> dict[str, Any]:
     """GUI を起動せずにフローズン/開発環境の健全性を検証します。"""
@@ -42,6 +38,8 @@ def run_smoke_test(report_path: Path | None = None) -> dict[str, Any]:
     app_data_dir_str = ""
 
     try:
+        import flet as ft  # noqa: F401
+
         import src.app  # noqa: F401
         from src.core.prompts import PromptManager
         from src.core.utils import get_app_data_dir
@@ -104,4 +102,8 @@ if __name__ == "__main__":
         _report_path = _parse_smoke_test_report(_cli_args)
         _smoke_result = run_smoke_test(_report_path)
         sys.exit(0 if _smoke_result["status"] == "ok" else 1)
+    import flet as ft
+
+    from src.app import main
+
     ft.run(main)

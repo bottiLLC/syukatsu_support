@@ -360,3 +360,90 @@ async def test_rag_manager_refresh_noop_when_closed_and_secondary_cleanup_errors
             client.poll_batch_status = AsyncMock(return_value="failed")
             with pytest.raises(RuntimeError, match="failed"):
                 await RAGUseCase(client).upload_and_index_file("doc.pdf", "vs_1")
+
+
+@pytest.mark.asyncio
+async def test_rag_usecase_list_files_in_store_fetches_metadata_and_tolerates_item_error() -> None:
+    """RAGUseCase.list_files_in_store がファイルメタデータを取得し個別エラーをスキップすることを検証します。"""
+    from src.application.usecases.rag_usecase import RAGUseCase
+
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk.files.retrieve = AsyncMock(
+        side_effect=[
+            SimpleNamespace(id="file_1", filename="a.pdf", created_at=100),
+            RuntimeError("file_2 retrieve failed"),
+            SimpleNamespace(id="file_3", filename="c.pdf", created_at=300),
+        ]
+    )
+
+    client = MagicMock()
+    client.list_files_in_store = AsyncMock(
+        return_value=[SimpleNamespace(id="file_1"), SimpleNamespace(id="file_2"), SimpleNamespace(id="file_3")]
+    )
+    client._get_client = MagicMock(return_value=mock_sdk)
+
+    result = await RAGUseCase(client).list_files_in_store("vs_1")
+    assert result == [
+        {"id": "file_1", "filename": "a.pdf", "created_at": 100},
+        {"id": "file_3", "filename": "c.pdf", "created_at": 300},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_store_mutation_errors_use_translate_and_mask_secrets() -> None:
+    """ストア作成/改名/削除のエラー表示が translate_api_error を経由しシークレットをマスクすることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+    secret_err = RuntimeError("Failed with sk-proj-SECRETKEY1234567890")
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[])
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[])
+    rag_usecase.create_vector_store = AsyncMock(side_effect=secret_err)
+    rag_usecase.update_vector_store_name = AsyncMock(side_effect=secret_err)
+    rag_usecase.delete_vector_store = AsyncMock(side_effect=secret_err)
+
+    dialog = RAGManagerDialog(page, rag_usecase)
+    dialog.current_store_id = "vs_1"
+    captured: list[tuple[object, tuple[object, ...]]] = []
+
+    def run_sync(coro_fn: object, *args: object) -> None:
+        captured.append((coro_fn, args))
+
+    page.run_task = run_sync
+
+    # 1. Create store error
+    await dialog._on_create_store(MagicMock())
+    dlg_c = page.overlay[-1]
+    dlg_c.content.value = "NewStore"
+    btn_c = next(a for a in dlg_c.actions if isinstance(a, ft.TextButton) and a.content == "作成")
+    assert callable(btn_c.on_click)
+    btn_c.on_click(MagicMock())  # type: ignore[call-arg]
+    coro_fn, args = captured.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert "sk-proj-SECRETKEY1234567890" not in str(dialog.status_text.value)
+    assert "システムエラー" in str(dialog.status_text.value)
+
+    # 2. Rename store error
+    await dialog._on_rename_store(MagicMock())
+    dlg_r = page.overlay[-1]
+    dlg_r.content.value = "RenamedStore"
+    btn_r = next(a for a in dlg_r.actions if isinstance(a, ft.TextButton) and a.content == "保存")
+    assert callable(btn_r.on_click)
+    btn_r.on_click(MagicMock())  # type: ignore[call-arg]
+    coro_fn, args = captured.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert "sk-proj-SECRETKEY1234567890" not in str(dialog.status_text.value)
+    assert "システムエラー" in str(dialog.status_text.value)
+
+    # 3. Delete store error
+    await dialog._on_delete_store(MagicMock())
+    dlg_d = page.overlay[-1]
+    btn_d = next(a for a in dlg_d.actions if isinstance(a, ft.TextButton) and a.content == "はい")
+    assert callable(btn_d.on_click)
+    btn_d.on_click(MagicMock())  # type: ignore[call-arg]
+    coro_fn, args = captured.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert "sk-proj-SECRETKEY1234567890" not in str(dialog.status_text.value)
+    assert "システムエラー" in str(dialog.status_text.value)

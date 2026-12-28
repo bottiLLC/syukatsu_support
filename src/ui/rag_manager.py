@@ -24,10 +24,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import flet as ft
+import structlog
 from openai.types.vector_store import VectorStore
 
 from src.application.usecases.rag_usecase import RAGUseCase
-from src.core.errors import translate_api_error
+from src.core.errors import mask_secrets, translate_api_error
+
+log = structlog.get_logger()
 
 
 class RAGManagerDialog:
@@ -406,8 +409,9 @@ class RAGManagerDialog:
                     await self.refresh_stores()
                     self._set_status("Deleted Vector Store.")
             except Exception as err:
+                log.warning("Vector Store deletion failed", store_id=target_store_id, error=mask_secrets(str(err)))
                 if not self._is_closed:
-                    self._set_status(f"Error: {err}")
+                    self._set_status(f"Error: {translate_api_error(err)}")
             finally:
                 self._is_busy = False
                 if not self._is_closed:
@@ -457,8 +461,9 @@ class RAGManagerDialog:
                     await self.refresh_stores()
                     self._set_status("Renamed Vector Store.")
             except Exception as err:
+                log.warning("Vector Store rename failed", store_id=target_store_id, error=mask_secrets(str(err)))
                 if not self._is_closed:
-                    self._set_status(f"Error: {err}")
+                    self._set_status(f"Error: {translate_api_error(err)}")
             finally:
                 self._is_busy = False
                 if not self._is_closed:
@@ -507,8 +512,9 @@ class RAGManagerDialog:
                     await self.refresh_stores()
                     self._set_status("Created Vector Store.")
             except Exception as err:
+                log.warning("Vector Store creation failed", error=mask_secrets(str(err)))
                 if not self._is_closed:
-                    self._set_status(f"Error: {err}")
+                    self._set_status(f"Error: {translate_api_error(err)}")
             finally:
                 self._is_busy = False
                 if not self._is_closed:

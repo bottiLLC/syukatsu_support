@@ -152,3 +152,60 @@ def test_extract_markdown_content_hypothesis_no_crash() -> None:
         assert isinstance(result, str)
 
     check()
+
+
+def test_clean_citation_markers_no_redos() -> None:
+    """未閉じの引用マーカーに対する ReDoS（指数バックトラッキング）が起きず線形時間で完了することを検証します。"""
+    import time
+
+    samples = [
+        "[turn0file0" + " " * 30 + "X",
+        "[turn0file0 " * 30 + "X",
+    ]
+    for sample in samples:
+        start = time.perf_counter()
+        result = clean_citation_markers(sample)
+        elapsed = time.perf_counter() - start
+        assert isinstance(result, str)
+        assert elapsed < 0.1, f"ReDoS detected: {elapsed:.3f}s for {sample[:30]!r}"
+
+
+def test_clean_citation_markers_preserves_valid_refs_with_brackets() -> None:
+    """正当な出典表記 [P.xx 【...】] が誤削除されないことを検証します。"""
+    text = "自己資本比率は45.2%です[P.12 【主要な経営指標等の推移】]。"
+    assert clean_citation_markers(text) == text
+
+
+def test_extract_markdown_content_surrogate_pairs_and_incomplete_unicode() -> None:
+    """サロゲートペアの正常復元・未完結 \\u エスケープ除去・孤立サロゲートの安全除去を検証します。"""
+    # 1. Partial JSON with emoji surrogate pair (📊 = \ud83d\udcca)
+    emoji_chunk = '{"markdown_content": "売上 \\ud83d\\udcca 推移'
+    emoji_out = extract_markdown_content(emoji_chunk)
+    assert emoji_out == "売上 📊 推移"
+    emoji_out.encode("utf-8")
+
+    # 2. Partial JSON with CJK Extension B surrogate pair (𠮷 = \ud842\udfb7)
+    cjk_chunk = '{"markdown_content": "\\ud842\\udfb7野家'
+    cjk_out = extract_markdown_content(cjk_chunk)
+    assert cjk_out == "𠮷野家"
+    cjk_out.encode("utf-8")
+
+    # 3. Unpaired high surrogate in partial stream -> safely dropped
+    unpaired_chunk = '{"markdown_content": "テスト\\ud83d'
+    unpaired_out = extract_markdown_content(unpaired_chunk)
+    assert unpaired_out == "テスト"
+    unpaired_out.encode("utf-8")
+
+    # 4. Incomplete trailing \u escape in partial stream -> safely stripped
+    incomplete_u = '{"markdown_content": "本文\\u30'
+    assert extract_markdown_content(incomplete_u) == "本文"
+
+    # 5. Even backslashes before literal u30 must NOT be stripped
+    escaped_backslash_u = '{"markdown_content": "C:\\\\u30'
+    assert extract_markdown_content(escaped_backslash_u) == "C:\\u30"
+
+    # 6. Complete JSON containing lone surrogate -> sanitized for UTF-8 safety
+    raw_lone = '{"markdown_content": "前\\ud800後"}'
+    lone_out = extract_markdown_content(raw_lone)
+    assert lone_out == "前後"
+    lone_out.encode("utf-8")

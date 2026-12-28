@@ -42,6 +42,7 @@ _NON_RETRYABLE_RATE_LIMIT_MARKERS = (
     "insufficient_quota",
     "credit_balance_exhausted",
     "organization_usage_limit_exceeded",
+    "organization_spend_limit_exceeded",
     "billing_hard_limit_reached",
 )
 
@@ -49,12 +50,21 @@ _NON_RETRYABLE_RATE_LIMIT_MARKERS = (
 def _is_retryable_exception(exc: BaseException) -> bool:
     """一時的な障害のみをリトライ対象として判定します。"""
     if isinstance(exc, openai.RateLimitError):
+        codes: list[str] = []
+        attr_code = getattr(exc, "code", None)
+        if attr_code:
+            codes.append(str(attr_code).lower())
         body = getattr(exc, "body", None)
-        code = ""
         if isinstance(body, dict):
+            top_code = body.get("code")
+            if top_code:
+                codes.append(str(top_code).lower())
             err_info = body.get("error")
             if isinstance(err_info, dict):
-                code = str(err_info.get("code") or "").lower()
+                nested_code = err_info.get("code")
+                if nested_code:
+                    codes.append(str(nested_code).lower())
+        code = " ".join(codes)
         msg = str(exc).lower()
         return not any(marker in code or marker in msg for marker in _NON_RETRYABLE_RATE_LIMIT_MARKERS)
 

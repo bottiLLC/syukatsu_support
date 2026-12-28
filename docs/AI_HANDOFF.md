@@ -8,9 +8,10 @@
 - **Entrypoints**: `app.py` (GUI launcher & `--smoke-test [--smoke-test-report <path>]`), `src/app.py` (`main(page: ft.Page)`), `build.py` (PyInstaller `--onedir` + DPI manifest + PE checksum), `package_msix.py` (MSIX staging/validation/MakeAppx), `installer.iss` (Inno Setup 6).
 - **Commands**:
   - Run: `uv run python app.py`
-  - CI Gate (Stage 1): `uv run ruff check . && uv run ruff format --check . && uv run mypy src app.py build.py package_msix.py && uv run pytest -q`
-  - Release Installer CI: `.github/workflows/release-installer.yml` (triggers on tag `v*`, release published, `workflow_dispatch`)
-  - MSIX CI: `.github/workflows/build-msix.yml` (triggers on release published, `workflow_dispatch`)
+  - CI Gate (Stage 1): `uv run ruff check . && uv run ruff format --check . && uv run mypy . && uv run pytest -q`
+  - CI Workflow: `.github/workflows/ci.yml` (`astral-sh/setup-uv@v5` with `enable-cache: ${{ !env.ACT }}`, `uv sync --frozen`, `ruff`, `mypy .`, `pytest -q`)
+  - Release Installer CI: `.github/workflows/release-installer.yml` (triggers on `release: [published]`, `workflow_dispatch`; verifies `pyproject.toml`/`APP_VERSION`/release tag parity)
+  - MSIX CI: `.github/workflows/build-msix.yml` (triggers on `release: [published]`, `workflow_dispatch`)
 - **Backup Exemption**: Per `AGENTS.md`, automated backup/ZIP integrity modules and backup UI are explicitly prohibited (stateless desktop client; `./data` holds only lightweight settings, prompts, key, and logs).
 
 ## 2. Architecture & Data Flow
@@ -48,25 +49,25 @@ flowchart TD
 | `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.5.1"` | None |
 | `src/app.py` | Flet `main(page)` init & top-level error boundary | `ft.Page` | `None` | Calls `setup_logging()`, builds `SyukatsuSupportApp` |
 | `src/models.py` | Pydantic v2 config (`app_version`, `validate_model_and_reasoning`), payload (`max_output_tokens >= 16`), stream event schemas (`StreamCancelled`, `StreamIncomplete.usage`, `StreamUsage >= 0`) | Raw dicts / model IDs / reasoning effort | Validated immutable/typed models | None |
-| `src/state.py` | Reactive orchestrator (`AppState`), `build_input_messages`, `reloadable_response_id` / `reloadable_response_model`, `reset_conversation_chain()`, `shutdown()` | User actions, `UserConfig`, callbacks | Stream updates via `_notify` | Reads/saves config, invokes OpenAI via usecases |
-| `src/application/usecases/llm_usecase.py` | Streaming analysis (`_iter_with_cancel`), response retrieval, resume stream (`asyncio.shield` cleanup) | Request params, `response_id` | `AsyncIterator` of stream events / `RetrievedResponse` | Network via `OpenAIClient` |
+| `src/state.py` | Reactive orchestrator (`AppState`), `build_input_messages`, `reloadable_response_id` / `reloadable_response_model`, race-safe `cancel_generation()`, Simple-mode direct isolation, `reset_conversation_chain()`, `shutdown()` | User actions, `UserConfig`, callbacks | Stream updates via `_notify` | Reads/saves config, invokes OpenAI via usecases |
+| `src/application/usecases/llm_usecase.py` | Streaming analysis (`_iter_with_cancel` preserving `StreamResponseCreated` on simultaneous cancel), response retrieval, resume stream (`asyncio.shield` cleanup) | Request params, `response_id` | `AsyncIterator` of stream events / `RetrievedResponse` | Network via `OpenAIClient` |
 | `src/application/usecases/rag_usecase.py` | Vector Store CRUD & file upload/indexing/delete (orphan cleanup on `BaseException`, `NotFoundError` idempotency) | Store IDs, file paths, names | Store/file metadata dicts | Network & local file read via `OpenAIClient` |
-| `src/infrastructure/openai_client.py` | Async OpenAI SDK wrapper (`max_retries=0`, no retry on `_create_stream`, `asyncio.to_thread` file read) | API key, payload, event streams | Typed stream events / API dicts | HTTPS to OpenAI API |
+| `src/infrastructure/openai_client.py` | Async OpenAI SDK wrapper (`max_retries=0`, no retry on `_create_stream` or mutating/delete RAG ops, `resume_response_stream` premature-cutoff detection, paginated `list_files_in_store`, `poll_batch_status` fatal-error fast-fail & `file_counts.failed` check, `asyncio.to_thread` file read) | API key, payload, event streams | Typed stream events / API dicts | HTTPS to OpenAI API |
 | `src/infrastructure/security.py` | `SecurityManager` (read-only `_load_existing_key()`, atomic `NamedTemporaryFile`), `ConfigManager` (version-mismatch migration, `.corrupt` quarantine) | Plaintext/ciphertext key, `UserConfig` | Encrypted/decrypted string, `UserConfig` | Reads/writes `.secret.key` and `config.json` |
-| `src/core/utils.py` | Frozen/MSIX detection, path resolution, citation cleanup, odd/even backslash-safe JSON extraction | Relative paths, raw text | Resolved `Path`, cleaned Markdown | OS API (`GetCurrentPackageFullName` on Windows) |
-| `src/core/pricing.py` | Immutable `PRICING_TABLE`, `calculate_max_output_tokens` (`math.isfinite`, min `16`), `CostCalculator` | `model_name`, `StreamUsage` | `int` token cap / formatted USD string | None |
+| `src/core/utils.py` | Frozen/MSIX detection, path resolution, linear-time citation cleanup, odd/even backslash & UTF-16 surrogate-pair safe JSON extraction | Relative paths, raw text | Resolved `Path`, cleaned Markdown | OS API (`GetCurrentPackageFullName` on Windows) |
+| `src/core/pricing.py` | Immutable `PRICING_TABLE` (data-driven `long_context_threshold=272_000`, `2.0x` input/cache, `1.5x` output), `calculate_max_output_tokens` (`math.isfinite`, min `16`), `CostCalculator` | `model_name`, `StreamUsage` | `int` token cap / formatted USD string | None |
 | `src/core/prompts.py` | `PromptManager` loading `system_prompts.json` (primary → fallback, `load_error` guard) | Mode name | Prompt string / mode list | Reads `system_prompts.json` |
-| `src/core/errors.py` | `mask_secrets()` & OpenAI/runtime exception translation to Japanese guidance | `Exception` | Masked user-facing Japanese message | None |
-| `src/core/resilience.py` | Retry policy (`tenacity`) for non-billed idempotent API reads | Retryable exceptions | Decorator | Wait/retry backoff |
+| `src/core/errors.py` | `mask_secrets()` & OpenAI/runtime exception translation (`server_error`, non-contradictory 429) to Japanese guidance | `Exception` | Masked user-facing Japanese message | None |
+| `src/core/resilience.py` | Retry policy (`tenacity`) for non-billed idempotent read APIs only (flat `RateLimitError.body` & `organization_spend_limit_exceeded` aware) | Retryable exceptions | Decorator | Wait/retry backoff |
 | `src/core/logger.py` | `structlog` + `_SafeRotatingFileHandler` + `_mask_secrets_processor` + resilient console fallback | Optional `log_file: Path` | Configured logger | Writes `logs/app.log` |
-| `src/core/docx_exporter.py` | Atomic Markdown (H1–H6, fenced code, escaped `\|`, short 2nd-row sep, bold cells) to `.docx` | `markdown_text`, `output_path` | Writes DOCX file | Local atomic file write |
-| `src/ui/app_view.py` | Main Flet view (`SyukatsuSupportApp`), `asyncio.to_thread` saves, re-entrancy guards, window close/disconnect `shutdown()` | `ft.Page`, user events | Renders UI, dispatches to `AppState` | UI state, file pickers, async tasks |
+| `src/core/docx_exporter.py` | Atomic Markdown (H1–H6, fenced code, escaped `\|`, short 2nd-row sep, bold cells, XML 1.0 + surrogate/nonchar sanitization) to `.docx` | `markdown_text`, `output_path` | Writes DOCX file | Local atomic file write |
+| `src/ui/app_view.py` | Main Flet view (`SyukatsuSupportApp`), `asyncio.to_thread` saves, re-entrancy guards, `last_ai_message` turn reset, `simple_api_btn` lock, window close/disconnect `shutdown()` | `ft.Page`, user events | Renders UI, dispatches to `AppState` | UI state, file pickers, async tasks |
 | `src/ui/panels.py` | AppBar, Simple/Advanced/Right panel builders | `AppState`, callbacks | Widget dataclasses | UI construction |
 | `src/ui/dialogs.py` | Modal dialogs with `on_dismiss` overlay cleanup & double-submit guards | `ft.Page`, callbacks | Displays `ft.AlertDialog` | UI state |
-| `src/ui/rag_manager.py` | `RAGManagerDialog` with `current_store_file_count` sync, generation counters, `_is_closed` & task cancellation guards | `ft.Page`, `RAGUseCase` | Displays dialog | Network via `RAGUseCase`, file picker |
+| `src/ui/rag_manager.py` | `RAGManagerDialog` with `current_store_file_count` sync, generation counters, `_is_closed` & task cancellation guards, masked `translate_api_error` status | `ft.Page`, `RAGUseCase` | Displays dialog | Network via `RAGUseCase`, file picker |
 | `src/ui/report_saver.py` | Filename formatting & atomic `.docx`/`.txt`/error log saving (auto-creates parent dirs) | Content, `Path`, `fmt` | Writes file | Local atomic file write |
-| `build.py` | PyInstaller `--onedir`, `parse_windows_version()`, `is_forbidden_package_path()` / `find_forbidden_package_files()`, DPI manifest, PE checksum | `pyproject.toml` | `dist/syukatsu-support/` | Subprocess, binary patch, file write |
-| `package_msix.py` | MSIX manifest substitution, numeric SDK sort (`find_sdk_tool`), strict `--strict-identity` + `MakePri.exe` hard fail, layout/archive check | `AppxManifest.xml`, env vars | `dist/syukatsu-support.msix` | Subprocess (`MakeAppx.exe`/`MakePri.exe`), file write |
+| `build.py` | PyInstaller `--onedir` (`build_exe.spec` prefers tracked root `system_prompts.json`), `parse_windows_version()`, `is_forbidden_package_path()` / `find_forbidden_package_files()`, DPI manifest, PE checksum, `TimeoutExpired`-safe smoke test | `pyproject.toml` | `dist/syukatsu-support/` | Subprocess, binary patch, file write |
+| `package_msix.py` | MSIX manifest substitution, `validate_bundle_version()` (stale EXE guard), numeric SDK sort (`find_sdk_tool`), strict `--strict-identity` + `MakePri.exe` hard fail, layout/archive check | `AppxManifest.xml`, env vars | `dist/syukatsu-support.msix` | Subprocess (`MakeAppx.exe`/`MakePri.exe`), file write |
 
 ## 4. Data & State Schema
 - **Data Directory (`src/core/utils.py::get_app_data_dir`)**:

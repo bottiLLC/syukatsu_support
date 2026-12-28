@@ -219,7 +219,7 @@ def translate_api_error(e: Exception) -> str:
         return (
             "【一時的な利用制限】 (RateLimitError: 429)\n"
             "■ 原因: 短時間でのリクエスト回数（RPM）またはトークン消費量（TPM）の上限に達しました。\n"
-            "■ 対応方法: 自動リトライが行われますが、解消しない場合は数十秒〜数分ほど時間を置いてから再度お試しください。"
+            "■ 対応方法: 数十秒〜数分ほど時間を置いてから再度お試しください。"
         )
 
     # 10. リクエスト構文・パラメータエラー (BadRequestError: 400)
@@ -273,7 +273,12 @@ def translate_api_error(e: Exception) -> str:
             "■ 対応方法: アクセスが落ち着くまで数分ほど時間を置いてから再度お試しいただくか、ステータスページ（https://status.openai.com）をご確認ください。"
         )
 
-    if isinstance(e, openai.InternalServerError) or status_code == 500 or "internalservererror" in lower_err:
+    if (
+        isinstance(e, openai.InternalServerError)
+        or status_code == 500
+        or "internalservererror" in lower_err
+        or "server_error" in code_str
+    ):
         return (
             "【OpenAIサーバーエラー】 (InternalServerError: 500)\n"
             "■ 原因: OpenAIのサーバー内部で一時的な障害が発生しました。\n"

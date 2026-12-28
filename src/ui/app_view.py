@@ -348,6 +348,7 @@ class SyukatsuSupportApp:
 
         self.clear_btn.disabled = is_proc
         self.api_key_btn.disabled = is_proc
+        self.simple_api_btn.disabled = is_proc
         self.rag_btn.disabled = is_proc
         self.simple_pick_pdf_btn.disabled = is_proc
         self.simple_clear_pdf_btn.disabled = is_proc
@@ -401,6 +402,7 @@ class SyukatsuSupportApp:
                 )
             )
             self.current_ai_message = None
+            self.last_ai_message = None
         elif tag == "ai":
             if not self.current_ai_message:
                 self.current_ai_text = text
@@ -533,7 +535,14 @@ class SyukatsuSupportApp:
                     self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
                 if selected_model != prev_model:
                     self.state.reset_conversation_chain()
-                self.page.run_task(self._sync_to_state)
+                    self.current_ai_message = None
+                    self.last_ai_message = None
+
+                async def _apply_confirm() -> None:
+                    await self._sync_to_state()
+                    await self._sync_from_state()
+
+                self.page.run_task(_apply_confirm)
                 self.page.update()
 
             def cancel_change() -> None:
@@ -560,9 +569,11 @@ class SyukatsuSupportApp:
             self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
         if selected_model != prev_model:
             self.state.reset_conversation_chain()
+            self.current_ai_message = None
+            self.last_ai_message = None
 
         await self._sync_to_state()
-        self.page.update()
+        await self._sync_from_state()
 
     async def _sync_to_state(self) -> None:
         """UIコンポーネントの入力値を State へ同期します。"""
@@ -570,6 +581,8 @@ class SyukatsuSupportApp:
         new_model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
         if new_model != prev_model:
             self.state.reset_conversation_chain()
+            self.current_ai_message = None
+            self.last_ai_message = None
         self.state.config.model = new_model
         raw_effort = self.reasoning_combo.value or AppConfigDefaults.DEFAULT_REASONING
         valid_efforts = self._reasoning_options_for(self.state.config.model)
@@ -580,7 +593,7 @@ class SyukatsuSupportApp:
         self.state.config.system_prompt_mode = self.mode_combo.value or MODE_FINANCIAL
         self.state.config.use_file_search = self.use_file_search_cb.value or False
         self.state.config.current_vector_store_id = self.vs_combo.value
-        self.state.save_config()
+        self.state._save_config_best_effort()
 
     async def _on_register_key(self, _e: ft.Event[ft.Button]) -> None:
         """APIキー登録ボタンイベントを処理します。"""
@@ -643,6 +656,8 @@ class SyukatsuSupportApp:
 
             if user_input:
                 self.input_field.value = ""
+                self.current_ai_message = None
+                self.last_ai_message = None
                 self.page.update()
 
                 async def _run_submit() -> None:

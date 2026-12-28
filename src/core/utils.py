@@ -18,7 +18,7 @@ from typing import Final
 # 通常の有報引用形式（[P.45 【連結損益計算書】] 等）は安全に保持
 _CITATION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:【[^】]*?(?:turn\d+|filecite|\d+:\d+†)[^】]*?】"
-    r"|\[(?:\s*(?:turn\d+(?:file|search)\d+|filecite[a-zA-Z0-9]*)\s*(?:[,;]\s*|\s+)*)+\]"
+    r"|\[\s*(?:turn\d+(?:file|search)\d+|filecite[a-zA-Z0-9]*)(?:(?:\s*[,;]\s*|\s+)(?:turn\d+(?:file|search)\d+|filecite[a-zA-Z0-9]*))*\s*\]"
     r"|filecite[a-zA-Z0-9]*"
     r"|turn\d+(?:file|search)\d+)"
 )
@@ -113,7 +113,11 @@ def clean_citation_markers(text: str | None) -> str | None:
     return _CITATION_PATTERN.sub("", text)
 
 
-_JSON_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r'\\(["\\/bfnrt]|u[0-9a-fA-F]{4})')
+_JSON_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r'\\(?:u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|(["\\/bfnrt]|u[0-9a-fA-F]{4}))'
+)
+_LONE_SURROGATE_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\ud800-\udfff]")
+_INCOMPLETE_UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\\)(?:\\\\)*\\u[0-9a-fA-F]{0,3}$")
 _JSON_ESCAPE_MAP: Final[dict[str, str]] = {
     '"': '"',
     "\\": "\\",
@@ -130,9 +134,16 @@ def _unescape_json_string(value: str) -> str:
     """JSON文字列のエスケープシーケンスを単一パスでアンエスケープします。"""
 
     def _replace(match: re.Match[str]) -> str:
-        token = match.group(1)
+        hi = match.group(1)
+        lo = match.group(2)
+        if hi is not None and lo is not None:
+            return chr(0x10000 + ((int(hi, 16) - 0xD800) << 10) + (int(lo, 16) - 0xDC00))
+        token = match.group(3)
         if token.startswith("u"):
-            return chr(int(token[1:], 16))
+            cp = int(token[1:], 16)
+            if 0xD800 <= cp <= 0xDFFF:
+                return ""
+            return chr(cp)
         return _JSON_ESCAPE_MAP[token]
 
     return _JSON_ESCAPE_PATTERN.sub(_replace, value)
@@ -156,7 +167,7 @@ def extract_markdown_content(raw_text: str | None) -> str:
     try:
         data = json.loads(trimmed)
         if isinstance(data, dict) and "markdown_content" in data:
-            return str(data["markdown_content"])
+            return _LONE_SURROGATE_PATTERN.sub("", str(data["markdown_content"]))
     except Exception:
         pass
 
@@ -174,8 +185,16 @@ def extract_markdown_content(raw_text: str | None) -> str:
             if trailing_backslashes % 2 == 1:
                 # ストリーミング途中でエスケープ未完の末尾 \ のみ一時除去
                 content_part = content_part[:-1]
+            else:
+                # ストリーミング途中で未完結の末尾 \u... エスケープを一時除去
+                inc_match = _INCOMPLETE_UNICODE_ESCAPE_PATTERN.search(content_part)
+                if inc_match:
+                    raw_tail = inc_match.group(0)
+                    backslash_prefix_len = raw_tail.rfind("\\u")
+                    if backslash_prefix_len >= 0:
+                        content_part = content_part[: inc_match.start() + backslash_prefix_len]
 
         # JSON文字列エスケープシーケンスの単一パス・アンエスケープ
-        return _unescape_json_string(content_part)
+        return _LONE_SURROGATE_PATTERN.sub("", _unescape_json_string(content_part))
 
-    return raw_text
+    return _LONE_SURROGATE_PATTERN.sub("", raw_text)

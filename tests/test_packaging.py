@@ -407,6 +407,7 @@ def test_package_msix_strict_identity_fails_on_placeholder_and_missing_makepri(
         encoding="utf-8",
     )
     monkeypatch.setattr(package_msix, "__file__", str(tmp_path / "package_msix.py"))
+    monkeypatch.setattr(package_msix, "validate_bundle_version", lambda _exe, _ver: None)
 
     # 1. Placeholder Publisher ("CN=") -> exit 1
     monkeypatch.setenv("MSIX_PUBLISHER", "CN=")
@@ -623,3 +624,60 @@ def test_app_smoke_test(tmp_path: Path) -> None:
     assert result["status"] == "ok"
     assert result["modes_count"] >= 4
     assert report_path.is_file()
+
+
+def test_app_smoke_test_frozen_branch_checks_flet_view_and_data_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """frozen モードの run_smoke_test が FLET_VIEW_PATH と app_data_dir の分離を検証することを確認します。"""
+    fake_exe_dir = tmp_path / "dist"
+    fake_exe_dir.mkdir()
+    fake_exe = fake_exe_dir / "syukatsu-support.exe"
+    fake_exe.write_bytes(b"MZ")
+    fake_flet_dir = fake_exe_dir / "_internal" / "flet_client"
+    fake_flet_dir.mkdir(parents=True)
+    (fake_flet_dir / "flet.exe").write_bytes(b"MZ")
+    isolated_data = tmp_path / "localappdata" / "BottiLLC" / "SyukatsuSupport"
+
+    monkeypatch.setattr(root_app, "is_frozen", lambda: True)
+    monkeypatch.setattr("src.core.utils.is_frozen", lambda: True)
+    monkeypatch.setattr("sys.executable", str(fake_exe))
+    monkeypatch.setenv("FLET_VIEW_PATH", str(fake_flet_dir))
+    monkeypatch.setattr("src.core.utils.get_app_data_dir", lambda: isolated_data)
+
+    ok_res = root_app.run_smoke_test()
+    assert ok_res["status"] == "ok"
+    assert ok_res["frozen"] is True
+
+    # Missing flet.exe -> error
+    monkeypatch.setenv("FLET_VIEW_PATH", str(tmp_path / "missing_flet"))
+    bad_res = root_app.run_smoke_test()
+    assert bad_res["status"] == "error"
+    assert any("FLET_VIEW_PATH" in e for e in bad_res["errors"])
+
+
+def test_validate_bundle_version_detects_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """package_msix.validate_bundle_version が EXE 埋め込みバージョンと pyproject.toml の不一致を検出することを検証します。"""
+    fake_exe = tmp_path / "syukatsu-support.exe"
+    fake_exe.write_bytes(b"MZ")
+    manifest_xml = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<assembly xmlns="urn:schemas-microsoft-com:asm.v1">'
+        b'<assemblyIdentity type="win32" name="BottiLLC.SyukatsuSupport" version="2.4.0.0"/>'
+        b"</assembly>"
+    )
+    monkeypatch.setattr(build, "extract_pe_rt_manifest", lambda _p: manifest_xml)
+
+    package_msix.validate_bundle_version(fake_exe, "2.4.0.0")
+    with pytest.raises(ValueError, match="不一致"):
+        package_msix.validate_bundle_version(fake_exe, "2.5.1.0")
+
+
+def test_build_spec_prefers_tracked_root_prompts_and_installer_cleans_internal() -> None:
+    """build_exe.spec がルート system_prompts.json を優先し、installer.iss が {app}\\_internal のみを InstallDelete することを検証します。"""
+    spec_text = (PROJECT_ROOT / "build_exe.spec").read_text(encoding="utf-8")
+    assert "_prompts_src = Path('system_prompts.json')" in spec_text
+
+    iss_text = (PROJECT_ROOT / "installer.iss").read_text(encoding="utf-8")
+    assert "[InstallDelete]" in iss_text
+    assert 'Type: filesandordirs; Name: "{app}\\_internal"' in iss_text

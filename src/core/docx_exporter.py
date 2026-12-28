@@ -111,7 +111,9 @@ def _render_table(doc: DocxDocument, table_lines: list[str]) -> None:
     doc.add_paragraph()
 
 
-_XML_ILLEGAL_CHARS_PATTERN: Final[re.Pattern[str]] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_XML_ILLEGAL_CHARS_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]"
+)
 
 
 def _sanitize_xml_text(text: str) -> str:

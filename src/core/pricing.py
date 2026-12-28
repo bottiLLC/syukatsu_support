@@ -45,6 +45,9 @@ class ModelPricing:
     input_price: float
     output_price: float
     cached_input_price: float = 0.0
+    long_context_threshold: int | None = None
+    long_context_input_multiplier: float = 1.0
+    long_context_output_multiplier: float = 1.0
 
 
 CACHE_WRITE_30M_MULTIPLIER: Final[float] = 1.25
@@ -60,19 +63,103 @@ MODEL_MAX_OUTPUT_TOKENS: Final[int] = 128_000
 PRICING_TABLE: Final[MappingProxyType[str, ModelPricing]] = MappingProxyType(
     {
         # GPT-6.3 / GPT-6.2 / GPT-6.1 / GPT-6 Series (Official)
-        "gpt-6.3-astra": ModelPricing(input_price=8.00, output_price=40.00, cached_input_price=0.40),
-        "gpt-6.2-sol": ModelPricing(input_price=2.00, output_price=10.00, cached_input_price=0.10),
-        "gpt-6.1-terra": ModelPricing(input_price=1.00, output_price=5.00, cached_input_price=0.05),
-        "gpt-6-luna": ModelPricing(input_price=0.10, output_price=0.50, cached_input_price=0.01),
+        "gpt-6.3-astra": ModelPricing(
+            input_price=8.00,
+            output_price=40.00,
+            cached_input_price=0.40,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-6.2-sol": ModelPricing(
+            input_price=2.00,
+            output_price=10.00,
+            cached_input_price=0.10,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-6.1-terra": ModelPricing(
+            input_price=1.00,
+            output_price=5.00,
+            cached_input_price=0.05,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-6-luna": ModelPricing(
+            input_price=0.10,
+            output_price=0.50,
+            cached_input_price=0.01,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
         # Legacy / Compatibility Series
-        "gpt-6.2-astra": ModelPricing(input_price=8.00, output_price=40.00, cached_input_price=0.40),
-        "gpt-6-astra": ModelPricing(input_price=10.00, output_price=50.00, cached_input_price=1.00),
-        "gpt-6.1-sol": ModelPricing(input_price=2.00, output_price=10.00, cached_input_price=0.10),
-        "gpt-5.6-sol": ModelPricing(input_price=5.00, output_price=30.00, cached_input_price=0.50),
-        "gpt-5.6-terra": ModelPricing(input_price=2.00, output_price=12.00, cached_input_price=0.20),
-        "gpt-5.6-luna": ModelPricing(input_price=0.20, output_price=1.20, cached_input_price=0.02),
-        "gpt-5.4-pro": ModelPricing(input_price=30.00, output_price=180.00, cached_input_price=0.0),
-        "gpt-5.4": ModelPricing(input_price=2.50, output_price=15.00, cached_input_price=0.25),
+        "gpt-6.2-astra": ModelPricing(
+            input_price=8.00,
+            output_price=40.00,
+            cached_input_price=0.40,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-6-astra": ModelPricing(
+            input_price=10.00,
+            output_price=50.00,
+            cached_input_price=1.00,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-6.1-sol": ModelPricing(
+            input_price=2.00,
+            output_price=10.00,
+            cached_input_price=0.10,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-5.6-sol": ModelPricing(
+            input_price=5.00,
+            output_price=30.00,
+            cached_input_price=0.50,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-5.6-terra": ModelPricing(
+            input_price=2.00,
+            output_price=12.00,
+            cached_input_price=0.20,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-5.6-luna": ModelPricing(
+            input_price=0.20,
+            output_price=1.20,
+            cached_input_price=0.02,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-5.4-pro": ModelPricing(
+            input_price=30.00,
+            output_price=180.00,
+            cached_input_price=0.0,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
+        "gpt-5.4": ModelPricing(
+            input_price=2.50,
+            output_price=15.00,
+            cached_input_price=0.25,
+            long_context_threshold=272_000,
+            long_context_input_multiplier=2.0,
+            long_context_output_multiplier=1.5,
+        ),
     }
 )
 
@@ -123,12 +210,21 @@ class CostCalculator:
             # Prevent double charging for cached reads and cache writes
             uncached_prompt_tokens = max(0, prompt_tokens - cached_tokens - effective_write_total)
 
+            if pricing.long_context_threshold is not None and prompt_tokens > pricing.long_context_threshold:
+                input_rate = pricing.input_price * pricing.long_context_input_multiplier
+                cached_rate = pricing.cached_input_price * pricing.long_context_input_multiplier
+                output_rate = pricing.output_price * pricing.long_context_output_multiplier
+            else:
+                input_rate = pricing.input_price
+                cached_rate = pricing.cached_input_price
+                output_rate = pricing.output_price
+
             cost = (
-                (uncached_prompt_tokens / 1_000_000) * pricing.input_price
-                + (cached_tokens / 1_000_000) * pricing.cached_input_price
-                + (cache_write_30m / 1_000_000) * (pricing.input_price * CACHE_WRITE_30M_MULTIPLIER)
-                + (cache_write_12h / 1_000_000) * (pricing.input_price * CACHE_WRITE_12H_MULTIPLIER)
-                + (completion_tokens / 1_000_000) * pricing.output_price
+                (uncached_prompt_tokens / 1_000_000) * input_rate
+                + (cached_tokens / 1_000_000) * cached_rate
+                + (cache_write_30m / 1_000_000) * (input_rate * CACHE_WRITE_30M_MULTIPLIER)
+                + (cache_write_12h / 1_000_000) * (input_rate * CACHE_WRITE_12H_MULTIPLIER)
+                + (completion_tokens / 1_000_000) * output_rate
             )
 
             if effective_write_total > 0:

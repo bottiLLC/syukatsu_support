@@ -156,3 +156,13 @@ def test_export_markdown_short_table_separator_allowed_while_data_dash_preserved
     assert table.cell(0, 0).text == "項目"
     assert table.cell(1, 0).text == "-"
     assert table.cell(1, 1).text == "-"
+
+
+def test_export_markdown_sanitizes_noncharacters_and_lone_surrogates(tmp_path: Path) -> None:
+    """\\ufffe / \\uffff / 単独サロゲートを含んでもクラッシュせず DOCX 出力できることを検証します。"""
+    sample_md = "先頭\ufffe中間\uffff末尾\ud800ok"
+    output_file = tmp_path / "illegal_unicode.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    assert result_path.exists()
+    doc = docx.Document(str(result_path))
+    assert doc.paragraphs[0].text == "先頭中間末尾ok"

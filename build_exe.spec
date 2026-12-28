@@ -6,10 +6,10 @@ from PyInstaller.utils.hooks import collect_all
 
 block_cipher = None
 
-# データファイルおよびバイナリ・インポートの収集
-_prompts_src = Path('data/system_prompts.json')
+# データファイルおよびバイナリ・インポートの収集（git管理下のルート system_prompts.json を最優先）
+_prompts_src = Path('system_prompts.json')
 if not _prompts_src.is_file():
-    _prompts_src = Path('system_prompts.json')
+    _prompts_src = Path('data/system_prompts.json')
 datas = [(str(_prompts_src), 'data')]
 icon_path = Path('assets/app.ico')
 if icon_path.exists():

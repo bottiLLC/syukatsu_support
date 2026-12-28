@@ -224,3 +224,53 @@ class TestCalculateMaxOutputTokens:
         from src.core.pricing import calculate_max_output_tokens
 
         assert calculate_max_output_tokens("gpt-6.3-astra", jpy_per_usd=1_000_000_000.0) == 16
+
+
+class TestLongContextPricing:
+    @pytest.mark.parametrize(
+        ("model_name", "expected_short", "expected_long"),
+        [
+            # gpt-6.3-astra: short (in=8, cached=0.4, out=40) / long (in=16, cached=0.8, out=60)
+            # 272_000: 272000*8/1M + 1000*40/1M = 2.176 + 0.04 = 2.21600
+            # 272_001: 272001*16/1M + 1000*60/1M = 4.352016 + 0.06 = 4.41202
+            ("gpt-6.3-astra", "2.21600", "4.41202"),
+            # gpt-6.2-sol: short (in=2, out=10) / long (in=4, out=15)
+            # 272_000: 0.544 + 0.01 = 0.55400
+            # 272_001: 1.088004 + 0.015 = 1.10300
+            ("gpt-6.2-sol", "0.55400", "1.10300"),
+            # gpt-6.1-terra: short (in=1, out=5) / long (in=2, out=7.5)
+            # 272_000: 0.272 + 0.005 = 0.27700
+            # 272_001: 0.544002 + 0.0075 = 0.55150
+            ("gpt-6.1-terra", "0.27700", "0.55150"),
+            # gpt-6-luna: short (in=0.1, out=0.5) / long (in=0.2, out=0.75)
+            # 272_000: 0.0272 + 0.0005 = 0.02770
+            # 272_001: 0.0544002 + 0.00075 = 0.05515
+            ("gpt-6-luna", "0.02770", "0.05515"),
+        ],
+    )
+    def test_long_context_threshold_boundary(self, model_name: str, expected_short: str, expected_long: str) -> None:
+        """272,000 トークン境界で Short / Long Context 倍率が正しく切り替わることを検証します。"""
+        short_usage = StreamUsage(input_tokens=272_000, output_tokens=1_000)
+        long_usage = StreamUsage(input_tokens=272_001, output_tokens=1_000)
+        assert f"${expected_short}" in CostCalculator.calculate(model_name, short_usage)
+        assert f"${expected_long}" in CostCalculator.calculate(model_name, long_usage)
+
+    def test_long_context_with_cached_and_cache_writes(self) -> None:
+        """Long Context 超過時にキャッシュ読込 (2x) および 30m/12h 書込 (2x * 1.25 / 2x * 2.5) が適用されることを検証します。"""
+        # gpt-6.2-sol long: in=4.0, cached=0.2, w30=5.0, w12h=10.0, out=15.0
+        usage = StreamUsage(
+            input_tokens=300_000,
+            cached_tokens=100_000,
+            cache_write_tokens=150_000,
+            cache_write_30m_tokens=50_000,
+            cache_write_12h_tokens=100_000,
+            output_tokens=1_000,
+        )
+        # uncached: 50_000 * 4.0 / 1M = 0.20000
+        # cached:   100_000 * 0.2 / 1M = 0.02000
+        # w30m:     50_000 * 5.0 / 1M = 0.25000
+        # w12h:     100_000 * 10.0 / 1M = 1.00000
+        # out:      1_000 * 15.0 / 1M = 0.01500
+        # total = 1.48500
+        res = CostCalculator.calculate("gpt-6.2-sol", usage)
+        assert res == "Cost: $1.48500 | In: 300000 (Cache: 100000, Write: 150000) | Out: 1000"

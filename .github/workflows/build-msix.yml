@@ -38,6 +38,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.14"
+          enable-cache: ${{ !env.ACT }}
 
       - name: Install dependencies
         run: uv sync --frozen
@@ -45,7 +46,8 @@ jobs:
       - name: Lint and type check
         run: |
           uv run ruff check .
-          uv run mypy src app.py build.py package_msix.py
+          uv run ruff format --check .
+          uv run mypy .
 
       - name: Run unit tests
         run: uv run pytest -q

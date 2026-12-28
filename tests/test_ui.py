@@ -331,6 +331,7 @@ async def test_simple_mode_preset_keeps_gpt_6_2_sol(
     pdf_file.write_bytes(b"%PDF-1.4 sample content")
 
     state = AppState()
+    state.config.api_key = "sk-test123456789"
     state.config.view_mode = ViewMode.SIMPLE
     state.config.model = previous_model
     state.config.active_pdf_path = str(pdf_file)
@@ -528,3 +529,87 @@ async def test_ui_modal_on_dismiss_rag_reentrancy_and_window_close_shutdown(
     page.run_task.reset_mock()
     app._on_window_event(MagicMock(type=ft.WindowEventType.CLOSE, data="close"))
     page.run_task.assert_called_once_with(state.shutdown)
+
+
+@pytest.mark.asyncio
+async def test_ui_turn2_reload_does_not_overwrite_turn1_markdown() -> None:
+    """新規ターン開始時に last_ai_message がクリアされ、2ターン目リロードが1ターン目回答を上書きしないことを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    await app._append_log('{"markdown_content": "# Turn 1"}', "ai")
+    await app._append_log("\n[Cost: $0.01]\n", "info")
+    await app._append_log("[USER] Turn 2", "user")
+    assert app.current_ai_message is None
+    assert app.last_ai_message is None
+
+    await app._append_log('{"markdown_content": "# Turn 2 復元"}', "ai_replace")
+    md_controls = [c for c in app.chat_list.controls if isinstance(c, ft.Markdown)]
+    assert len(md_controls) == 2
+    assert md_controls[0].value == "# Turn 1"
+    assert md_controls[1].value == "# Turn 2 復元"
+
+
+@pytest.mark.asyncio
+async def test_ui_simple_api_btn_disabled_and_model_switch_syncs_reload_and_best_effort_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """生成中は simple_api_btn が無効化され、モデル切替時に response_id_text とリロードボタンが同期し、save_config の OSError でクラッシュしないことを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.model = "gpt-6.2-sol"
+    state.config.last_response_id = "resp_old_1"
+    state.reloadable_response_id = "resp_old_1"
+    app = SyukatsuSupportApp(page, state)
+
+    state.is_processing = True
+    await app._sync_from_state()
+    assert app.simple_api_btn.disabled is True
+
+    state.is_processing = False
+    await app._sync_from_state()
+    assert app.simple_api_btn.disabled is False
+    assert app.reload_btn.disabled is False
+    assert "resp_old_1" in (app.response_id_text.value or "")
+
+    monkeypatch.setattr(state, "save_config", MagicMock(side_effect=OSError("locked")))
+    app.model_combo.value = "gpt-6.1-terra"
+    await app._on_model_change(MagicMock())
+
+    assert state.config.model == "gpt-6.1-terra"
+    assert state.config.last_response_id is None
+    assert state.reloadable_response_id is None
+    assert app.reload_btn.disabled is True
+    assert app.simple_reload_btn.disabled is True
+    assert "None" in (app.response_id_text.value or "")
+
+
+@pytest.mark.asyncio
+async def test_ui_preset_prevalidation_failure_preserves_last_ai_message_and_clear_log_clears_it() -> None:
+    """プリセット事前検証失敗時に last_ai_message が保持され、_clear_log で確実に None になることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.api_key = None
+    state.client = None
+    app = SyukatsuSupportApp(page, state)
+
+    await app._append_log('{"markdown_content": "# 既存レポート"}', "ai")
+    assert app.last_ai_message is not None
+    existing_msg = app.last_ai_message
+
+    await app._on_preset_click("財務分析")
+    assert app.last_ai_message is existing_msg
+
+    await app._clear_log()
+    assert app.last_ai_message is None
+    assert app.current_ai_message is None

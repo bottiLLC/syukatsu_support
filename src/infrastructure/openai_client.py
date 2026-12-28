@@ -33,7 +33,7 @@ from openai.types.vector_store import VectorStore
 from pydantic import ValidationError
 
 from src.core.errors import translate_api_error
-from src.core.resilience import resilient_api_call
+from src.core.resilience import _is_retryable_exception, resilient_api_call
 from src.models import (
     ResponseRequestPayload,
     RetrievedResponse,
@@ -290,6 +290,10 @@ class OpenAIClient:
                 stream = await self._resume_stream(client, response_id, starting_after=starting_after)
                 async for result in self._consume_stream(stream, state=state):
                     yield result
+                if not state["terminal_seen"]:
+                    yield StreamError(
+                        message="\n通信が切断されました。追加課金なしで結果を取得するには『再読み込み 🔄』を押してください。\n"
+                    )
         except OpenAIError as e:
             msg = translate_api_error(e)
             yield StreamError(message=f"\n{msg}")
@@ -348,7 +352,11 @@ class OpenAIClient:
             response_obj = getattr(event, "response", None)
             err_obj = _get_field(response_obj, "error")
             msg = _get_field(err_obj, "message") or str(err_obj or "Response generation failed")
-            return StreamError(message=f"\n{translate_api_error(Exception(str(msg)))}")
+            err_code = _get_field(err_obj, "code")
+            err_exc = Exception(str(msg))
+            if err_code:
+                err_exc.code = str(err_code)  # type: ignore[attr-defined]
+            return StreamError(message=f"\n{translate_api_error(err_exc)}")
 
         elif event_type == "error":
             error_obj = getattr(event, "error", None)
@@ -386,47 +394,44 @@ class OpenAIClient:
             log.error("Failed to list vector stores", error=str(e))
             raise
 
-    @resilient_api_call()
     async def create_vector_store(self, name: str) -> VectorStore:
-        """新規 Vector Store を作成します。"""
+        """新規 Vector Store を作成します（非冪等・課金対象のため自動リトライ禁止）。"""
         async with self._get_client() as client:
             return await client.vector_stores.create(name=name)
 
-    @resilient_api_call()
     async def update_vector_store(self, vector_store_id: str, name: str) -> Any:
-        """Vector Store の名称を更新します。"""
+        """Vector Store の名称を更新します（書き込み系のため自動リトライ禁止）。"""
         async with self._get_client() as client:
             return await client.vector_stores.update(vector_store_id=vector_store_id, name=name)
 
-    @resilient_api_call()
     async def delete_vector_store(self, vector_store_id: str) -> bool:
-        """Vector Store を削除します。"""
+        """Vector Store を削除します（破壊的操作のため自動リトライ禁止）。"""
         async with self._get_client() as client:
             res = await client.vector_stores.delete(vector_store_id=vector_store_id)
             return bool(res.deleted)
 
     @resilient_api_call()
     async def list_files_in_store(self, vector_store_id: str) -> list[Any]:
-        """指定した Vector Store 内のファイル一覧を取得します。"""
+        """指定した Vector Store 内のファイル一覧を全ページ走査して取得します。"""
         try:
             async with self._get_client() as client:
-                res = await client.vector_stores.files.list(vector_store_id=vector_store_id)
+                res = await client.vector_stores.files.list(vector_store_id=vector_store_id, limit=100)
+                if hasattr(res, "__aiter__"):
+                    return [item async for item in res]
                 return list(res.data)
         except NotFoundError:
             return []
 
-    @resilient_api_call()
     async def delete_file_from_store(self, vector_store_id: str, file_id: str) -> bool:
-        """Vector Store からファイルを登録解除します。"""
+        """Vector Store からファイルを登録解除します（破壊的操作のため自動リトライ禁止）。"""
         async with self._get_client() as client:
             res = await client.vector_stores.files.delete(vector_store_id=vector_store_id, file_id=file_id)
             return bool(res.deleted)
 
     # --- RAG: Files ---
 
-    @resilient_api_call()
     async def upload_file(self, file_path: str, purpose: FilePurpose = "assistants") -> FileObject:
-        """ローカルファイルをスレッドプール経由で読み込み、OpenAI Storage にアップロードします。"""
+        """ローカルファイルをスレッドプール経由で読み込み、OpenAI Storage にアップロードします（非冪等・課金対象のため自動リトライ禁止）。"""
         path_obj = Path(file_path)
 
         def _read_upload_bytes(target: Path) -> bytes:
@@ -438,16 +443,14 @@ class OpenAIClient:
         async with self._get_client() as client:
             return await client.files.create(file=(path_obj.name, file_bytes), purpose=purpose)
 
-    @resilient_api_call()
     async def delete_file(self, file_id: str) -> bool:
-        """OpenAI Storage 上の物理ファイルを削除します。"""
+        """OpenAI Storage 上の物理ファイルを削除します（破壊的操作のため自動リトライ禁止）。"""
         async with self._get_client() as client:
             res = await client.files.delete(file_id=file_id)
             return bool(res.deleted)
 
-    @resilient_api_call()
     async def create_file_batch(self, vector_store_id: str, file_ids: list[str]) -> Any:
-        """Vector Store に複数ファイルを一括登録（バッチインデックス）します。"""
+        """Vector Store に複数ファイルを一括登録（バッチインデックス）します（非冪等・課金対象のため自動リトライ禁止）。"""
         async with self._get_client() as client:
             return await client.vector_stores.file_batches.create(vector_store_id=vector_store_id, file_ids=file_ids)
 
@@ -455,15 +458,51 @@ class OpenAIClient:
         self, vector_store_id: str, batch_id: str, interval: float = 2.0, max_retries: int = 60
     ) -> str:
         """ファイルバッチのインデックス完了状態をポーリングします。"""
-        for _ in range(max_retries):
-            try:
-                async with self._get_client() as client:
+        async with self._get_client() as client:
+            for _ in range(max_retries):
+                try:
                     batch = await client.vector_stores.file_batches.retrieve(
                         vector_store_id=vector_store_id, batch_id=batch_id
                     )
-                    if batch.status in ["completed", "failed", "cancelled"]:
-                        return str(batch.status)
-                await asyncio.sleep(interval)
-            except Exception:
-                await asyncio.sleep(interval)
+                    status = str(batch.status)
+                    if status == "completed":
+                        file_counts = getattr(batch, "file_counts", None)
+                        failed_count = _get_int_field(file_counts, "failed")
+                        if failed_count > 0:
+                            log.warning(
+                                "Vector Store file batch completed with failed files",
+                                vector_store_id=vector_store_id,
+                                batch_id=batch_id,
+                                failed_count=failed_count,
+                                completed_count=_get_int_field(file_counts, "completed"),
+                            )
+                            return "failed"
+                        return status
+                    if status in ("failed", "cancelled"):
+                        return status
+                    await asyncio.sleep(interval)
+                except OpenAIError as e:
+                    if not _is_retryable_exception(e):
+                        log.warning(
+                            "Non-retryable error while polling batch status",
+                            vector_store_id=vector_store_id,
+                            batch_id=batch_id,
+                            error=str(e),
+                        )
+                        raise
+                    log.warning(
+                        "Transient OpenAI error while polling batch status",
+                        vector_store_id=vector_store_id,
+                        batch_id=batch_id,
+                        error=str(e),
+                    )
+                    await asyncio.sleep(interval)
+                except Exception as e:
+                    log.warning(
+                        "Unexpected error while polling batch status",
+                        vector_store_id=vector_store_id,
+                        batch_id=batch_id,
+                        error=str(e),
+                    )
+                    await asyncio.sleep(interval)
         return "timed_out"

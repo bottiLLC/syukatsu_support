@@ -415,11 +415,15 @@ def main() -> None:
         print("[INFO] Running frozen executable smoke test...")
         with tempfile.TemporaryDirectory() as tmp_dir:
             report_path = Path(tmp_dir) / "smoke_report.json"
-            smoke_res = subprocess.run(
-                [str(target_exe), "--smoke-test", "--smoke-test-report", str(report_path)],
-                cwd=dist_bundle_dir,
-                timeout=60,
-            )
+            try:
+                smoke_res = subprocess.run(
+                    [str(target_exe), "--smoke-test", "--smoke-test-report", str(report_path)],
+                    cwd=dist_bundle_dir,
+                    timeout=60,
+                )
+            except subprocess.TimeoutExpired:
+                print("[ERROR] Frozen executable smoke test timed out after 60s.")
+                sys.exit(1)
             if smoke_res.returncode != 0 or not report_path.is_file():
                 print(f"[ERROR] Frozen executable smoke test failed (exit={smoke_res.returncode}).")
                 if report_path.is_file():

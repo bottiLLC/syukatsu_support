@@ -288,3 +288,20 @@ def test_mask_secrets_and_error_classification_fixes() -> None:
     # Non-API RuntimeError mentioning capacity must NOT map to 503
     cap_err = RuntimeError("Local buffer capacity exceeded")
     assert "503" not in src_translate(cap_err)
+
+
+def test_server_error_code_and_no_auto_retry_wording_on_429() -> None:
+    """code='server_error' が 500 サーバーエラーへ分類され、429 メッセージに矛盾する自動リトライ文言が無いことを検証します。"""
+    err = Exception("Something went wrong")
+    err.code = "server_error"  # type: ignore[attr-defined]
+    msg = src_translate(err)
+    assert "OpenAIサーバーエラー" in msg
+
+    rate_err = openai.RateLimitError(
+        message="Rate limit reached",
+        response=MagicMock(status_code=429, headers={}),
+        body={"code": "rate_limit_exceeded"},
+    )
+    msg_429 = src_translate(rate_err)
+    assert "自動リトライが行われますが" not in msg_429
+    assert "一時的な利用制限" in msg_429

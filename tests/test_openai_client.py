@@ -411,3 +411,188 @@ async def test_list_vector_stores_propagates_errors_and_upload_uses_to_thread(
     assert res.id == "file_up_1"
     call_kwargs = mock_sdk.files.create.await_args.kwargs
     assert call_kwargs["file"] == ("sample.pdf", b"%PDF-1.4 bytes")
+
+
+@pytest.mark.asyncio
+async def test_rag_mutating_methods_do_not_retry_on_timeout(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """非冪等・課金対象および破壊的 RAG 操作は APITimeoutError 時にリトライしないことを検証します。"""
+    from pathlib import Path
+
+    client = OpenAIClient("test-key")
+    pdf = Path(str(tmp_path)) / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4 x")
+
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    timeout_err = APITimeoutError(request=MagicMock())
+    mock_sdk.vector_stores.create = AsyncMock(side_effect=timeout_err)
+    mock_sdk.vector_stores.update = AsyncMock(side_effect=timeout_err)
+    mock_sdk.vector_stores.delete = AsyncMock(side_effect=timeout_err)
+    mock_sdk.vector_stores.files.delete = AsyncMock(side_effect=timeout_err)
+    mock_sdk.files.create = AsyncMock(side_effect=timeout_err)
+    mock_sdk.files.delete = AsyncMock(side_effect=timeout_err)
+    mock_sdk.vector_stores.file_batches.create = AsyncMock(side_effect=timeout_err)
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    with pytest.raises(APITimeoutError):
+        await client.create_vector_store("vs")
+    with pytest.raises(APITimeoutError):
+        await client.update_vector_store("vs_1", "new")
+    with pytest.raises(APITimeoutError):
+        await client.delete_vector_store("vs_1")
+    with pytest.raises(APITimeoutError):
+        await client.delete_file_from_store("vs_1", "file_1")
+    with pytest.raises(APITimeoutError):
+        await client.upload_file(str(pdf))
+    with pytest.raises(APITimeoutError):
+        await client.delete_file("file_1")
+    with pytest.raises(APITimeoutError):
+        await client.create_file_batch("vs_1", ["file_1"])
+
+    assert mock_sdk.vector_stores.create.await_count == 1
+    assert mock_sdk.vector_stores.update.await_count == 1
+    assert mock_sdk.vector_stores.delete.await_count == 1
+    assert mock_sdk.vector_stores.files.delete.await_count == 1
+    assert mock_sdk.files.create.await_count == 1
+    assert mock_sdk.files.delete.await_count == 1
+    assert mock_sdk.vector_stores.file_batches.create.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_response_stream_detects_premature_cutoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """resume_response_stream が終端イベントなし切断で再読み込み案内を出し、終端イベントありでは出さないことを検証します。"""
+    from collections.abc import AsyncGenerator
+
+    client = OpenAIClient("test-key")
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    async def cutoff_stream() -> AsyncGenerator[MagicMock]:
+        yield MagicMock(type="response.output_text.delta", sequence_number=1, delta="途中")
+
+    monkeypatch.setattr(client, "_resume_stream", AsyncMock(return_value=cutoff_stream()))
+    events = [ev async for ev in client.resume_response_stream("resp_resume_1")]
+    assert any(isinstance(e, StreamError) and "再読み込み 🔄" in e.message for e in events)
+
+    for terminal_type in ("response.completed", "response.cancelled", "response.incomplete", "response.failed"):
+        ev_terminal = MagicMock(type=terminal_type, sequence_number=2)
+        if terminal_type == "response.failed":
+            ev_terminal.response.error.message = "boom"
+        elif terminal_type == "response.incomplete":
+            ev_terminal.response.incomplete_details.reason = "max_output_tokens"
+            ev_terminal.response.usage = None
+        elif terminal_type == "response.completed":
+            ev_terminal.response.usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+
+        async def terminal_stream(term: MagicMock = ev_terminal) -> AsyncGenerator[MagicMock]:
+            yield term
+
+        monkeypatch.setattr(client, "_resume_stream", AsyncMock(return_value=terminal_stream()))
+        term_events = [ev async for ev in client.resume_response_stream("resp_resume_2")]
+        assert not any(isinstance(e, StreamError) and "通信が切断されました" in e.message for e in term_events)
+
+
+@pytest.mark.asyncio
+async def test_poll_batch_status_raises_on_auth_error_and_fails_on_partial_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """poll_batch_status が非一時エラーを即再送出し、部分失敗で 'failed' を返し、クライアントを再利用することを検証します。"""
+    from openai import AuthenticationError
+
+    client = OpenAIClient("test-key")
+    get_client_calls = 0
+
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+
+    def _make_client() -> MagicMock:
+        nonlocal get_client_calls
+        get_client_calls += 1
+        return mock_sdk
+
+    monkeypatch.setattr(client, "_get_client", _make_client)
+
+    # 1. Partial failure (completed=1, failed=1) -> "failed"
+    batch_partial = MagicMock(status="completed")
+    batch_partial.file_counts = MagicMock(completed=1, failed=1)
+    mock_sdk.vector_stores.file_batches.retrieve = AsyncMock(return_value=batch_partial)
+    status = await client.poll_batch_status("vs_1", "batch_1", interval=0.0, max_retries=3)
+    assert status == "failed"
+    assert get_client_calls == 1
+
+    # 2. AuthenticationError -> raised immediately without retrying
+    auth_err = AuthenticationError(
+        message="Invalid key",
+        response=MagicMock(status_code=401, headers={}),
+        body=None,
+    )
+    mock_sdk.vector_stores.file_batches.retrieve = AsyncMock(side_effect=auth_err)
+    with pytest.raises(AuthenticationError):
+        await client.poll_batch_status("vs_1", "batch_2", interval=0.0, max_retries=5)
+    assert mock_sdk.vector_stores.file_batches.retrieve.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_list_files_in_store_paginates_async_iterator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """list_files_in_store が AsyncIterator ページネーションで 20 件超のファイルを全件取得することを検証します。"""
+    from collections.abc import AsyncGenerator
+
+    client = OpenAIClient("test-key")
+
+    async def fake_pages() -> AsyncGenerator[MagicMock]:
+        for i in range(25):
+            yield MagicMock(id=f"file_{i}")
+
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk.vector_stores.files.list = AsyncMock(return_value=fake_pages())
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    files = await client.list_files_in_store("vs_big")
+    assert len(files) == 25
+    mock_sdk.vector_stores.files.list.assert_awaited_once_with(vector_store_id="vs_big", limit=100)
+
+
+def test_is_retryable_exception_handles_flat_rate_limit_body_and_spend_limit() -> None:
+    """openai==2.15.0 のフラット body 形式の RateLimitError および spend limit を非リトライ判定することを検証します。"""
+    from src.core.resilience import _is_retryable_exception
+
+    for code in ("insufficient_quota", "organization_spend_limit_exceeded"):
+        err = RateLimitError(
+            message="limit reached",
+            response=MagicMock(status_code=429, headers={}),
+            body={"code": code, "message": "limit reached"},
+        )
+        assert _is_retryable_exception(err) is False
+
+    transient = RateLimitError(
+        message="too many requests",
+        response=MagicMock(status_code=429, headers={}),
+        body={"code": "rate_limit_exceeded", "message": "slow down"},
+    )
+    assert _is_retryable_exception(transient) is True
+
+
+def test_process_event_response_failed_propagates_error_code() -> None:
+    """response.failed イベントの error.code が translate_api_error に伝播することを検証します。"""
+    client = OpenAIClient("test-key")
+    failed_event = MagicMock()
+    failed_event.type = "response.failed"
+    failed_event.response.error.code = "server_error"
+    failed_event.response.error.message = "Internal failure"
+
+    res = client._process_event(failed_event)
+    assert isinstance(res, StreamError)
+    assert "OpenAIサーバーエラー" in res.message

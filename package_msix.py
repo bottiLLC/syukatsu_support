@@ -53,6 +53,35 @@ REQUIRED_BUNDLED_FILES: Final[tuple[str, ...]] = (
     "_internal/assets/app.ico",
 )
 _MSIX_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+_MANIFEST_VERSION_PATTERN: Final[re.Pattern[str]] = re.compile(r'version="(\d+\.\d+\.\d+\.\d+)"')
+
+
+def validate_bundle_version(target_exe: Path, expected_msix_version: str) -> None:
+    """既存の --onedir EXE に埋め込まれた RT_MANIFEST バージョンが pyproject.toml と一致するか検証します。"""
+    if not target_exe.is_file():
+        raise ValueError(f"Executable not found: {target_exe}")
+    try:
+        rt_manifest = build.extract_pe_rt_manifest(target_exe)
+    except Exception as exc:
+        raise ValueError(
+            f"EXE の RT_MANIFEST 読み取りに失敗しました ({target_exe}): {exc}。"
+            "`--rebuild` を指定して再ビルドしてください。"
+        ) from exc
+    manifest_text = rt_manifest.decode("utf-8", errors="ignore")
+    match = _MANIFEST_VERSION_PATTERN.search(manifest_text)
+    if not match:
+        raise ValueError(
+            f"EXE の RT_MANIFEST からバージョンを抽出できませんでした: {target_exe}。"
+            "`--rebuild` を指定して再ビルドしてください。"
+        )
+    actual_version = match.group(1)
+    if actual_version != expected_msix_version:
+        raise ValueError(
+            f"既存 dist バンドルのバージョン ({actual_version}) が pyproject.toml ({expected_msix_version}) と不一致です。"
+            "`uv run python package_msix.py --rebuild` または `uv run python build.py` で再ビルドしてください。"
+        )
+
+
 _PLACEHOLDER_IDENTITY_NAMES_LOWER: Final[frozenset[str]] = frozenset(n.lower() for n in PLACEHOLDER_IDENTITY_NAMES)
 _PLACEHOLDER_PUBLISHERS_LOWER: Final[frozenset[str]] = frozenset(p.lower() for p in PLACEHOLDER_PUBLISHERS)
 
@@ -304,6 +333,8 @@ def main(argv: list[str] | None = None) -> None:
     print("  SYUKATSU Support - Windows Store (MSIX) Packaging Script")
     print("=" * 60)
 
+    msix_version = read_msix_version(project_dir)
+
     # 1. --onedir 実行可能バンドルの確認・ビルド
     print("[1/5] Verifying --onedir executable bundle...")
     if args.rebuild or not target_exe.exists():
@@ -313,6 +344,12 @@ def main(argv: list[str] | None = None) -> None:
         if res.returncode != 0:
             print("[ERROR] Build failed. Aborting packaging.")
             sys.exit(res.returncode)
+    elif os.name == "nt":
+        try:
+            validate_bundle_version(target_exe, msix_version)
+        except ValueError as err:
+            print(f"[ERROR] {err}")
+            sys.exit(1)
 
     # 2. Store Assets の確認
     print("[2/5] Ensuring Windows Store visual assets...")
@@ -337,7 +374,6 @@ def main(argv: list[str] | None = None) -> None:
     if removed:
         print(f"[INFO] Pruned MSIX-incompatible staging paths: {[str(p.relative_to(stage_dir)) for p in removed]}")
 
-    msix_version = read_msix_version(project_dir)
     identity_name, publisher, publisher_display_name = prepare_manifest(
         manifest_src, stage_dir / "AppxManifest.xml", msix_version
     )

@@ -17,6 +17,7 @@ from src.models import (
     ResponseRequestPayload,
     RetrievedResponse,
     StreamError,
+    StreamResponseCreated,
     StreamResult,
     StreamStatusNotice,
 )
@@ -55,6 +56,8 @@ async def _iter_with_cancel(
             except StopAsyncIteration:
                 break
             if cancel_event.is_set():
+                if isinstance(event, StreamResponseCreated):
+                    yield event
                 break
             yield event
         finally:

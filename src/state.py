@@ -171,6 +171,7 @@ class AppState:
         self._last_sent_developer_prompt: str | None = None
         self._sent_file_ids: set[str] = set()
         self._active_response_id: str | None = None
+        self._cancelled_response_id: str | None = None
         self.reloadable_response_id: str | None = None
         self.reloadable_response_model: str | None = None
         self._pending_developer_prompt: str | None = None
@@ -257,6 +258,13 @@ class AppState:
 
     async def update_api_key(self, api_key: str, silent: bool = False) -> None:
         """OpenAI APIキーを検証・保存し、クライアントを再初期化します。"""
+        if self.is_processing:
+            if not silent:
+                await self._notify_error(
+                    "処理中です",
+                    "分析の実行中はAPIキーを変更できません。完了または停止後に変更してください。",
+                )
+            return
         cleaned_key = api_key.strip().replace("　", "")
         if not cleaned_key:
             if not silent:
@@ -414,10 +422,17 @@ class AppState:
         """実行中の分析ストリーミング処理を中断し、バックグラウンド生成をキャンセルします。"""
         if self.is_processing and not self._cancel_dispatched:
             self._cancel_dispatched = True
+            target_response_id = self._active_response_id
+            client = self.client
             self.cancel_event.set()
-            await self._notify_text("\n[SYSTEM] ユーザーによって中断されました。\n", "error")
-            if self.client and self._active_response_id:
-                await self.client.cancel_response(self._active_response_id)
+            try:
+                await self._notify_text("\n[SYSTEM] ユーザーによって中断されました。\n", "error")
+            except Exception as err:
+                log.warning("キャンセル通知のUI反映に失敗しました", error=str(err))
+            finally:
+                if client and target_response_id and self._cancelled_response_id != target_response_id:
+                    self._cancelled_response_id = target_response_id
+                    await client.cancel_response(target_response_id)
 
     async def handle_preset_submit(self, mode_name: str) -> None:
         """シンプルモードのプリセットボタンからワンクリックで定型分析を実行します。"""
@@ -436,6 +451,25 @@ class AppState:
                 )
                 return
 
+            if not Path(self.config.active_pdf_path).exists():
+                await self._notify_error(
+                    "ファイルエラー",
+                    f"指定された有価証券報告書PDFが存在しません:\n{self.config.active_pdf_path}",
+                )
+                return
+
+            sys_prompt = self.get_system_prompt(mode_name)
+            if not sys_prompt:
+                await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
+                return
+
+            if not self.config.api_key:
+                await self._notify_error(
+                    "APIキーが未登録です",
+                    "OpenAI APIキーが設定されていません。\n画面の「OpenAI APIキー」設定よりAPIキーを入力・登録してください。",
+                )
+                return
+
             # かんたんモードではボタン押下ごとに新規チャット（過去のコンテキストおよびログ表示の消去）を開始
             await self.clear_context()
 
@@ -443,11 +477,6 @@ class AppState:
             if self.config.view_mode == ViewMode.SIMPLE:
                 self.config.model = AppConfigDefaults.DEFAULT_MODEL
                 self.config.reasoning_effort = AppConfigDefaults.DEFAULT_REASONING
-
-            sys_prompt = self.get_system_prompt(mode_name)
-            if not sys_prompt:
-                await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
-                return
 
             user_query = (
                 "Analyze the attached Annual Securities Report (PDF) per the developer instructions "
@@ -492,7 +521,8 @@ class AppState:
         # 1. ツール構成 (RAG または直接分析)
         tools: list[Any] | None = None
         vs_id: str | None = None
-        use_rag = self.config.analysis_method == AnalysisMethod.RAG or self.config.use_file_search
+        is_simple = self.config.view_mode == ViewMode.SIMPLE
+        use_rag = (not is_simple) and (self.config.analysis_method == AnalysisMethod.RAG or self.config.use_file_search)
 
         if use_rag:
             vs_val = self.config.current_vector_store_id
@@ -526,6 +556,7 @@ class AppState:
         self._cancel_dispatched = False
         self.is_processing = True
         self._active_response_id = None
+        self._cancelled_response_id = None
         try:
             if pdf_path is not None and cache_key is not None and not file_id:
                 self.status_message = "有報PDFをアップロード中..."
@@ -610,6 +641,11 @@ class AppState:
                 elif isinstance(event, StreamResponseCreated):
                     self._active_response_id = event.response_id
                     created_response_id = event.response_id
+                    if self.cancel_event.is_set():
+                        if self.client and self._cancelled_response_id != created_response_id:
+                            self._cancelled_response_id = created_response_id
+                            await self.client.cancel_response(created_response_id)
+                        break
                     self.reloadable_response_id = event.response_id
                     self.reloadable_response_model = self.config.model
                     self._pending_developer_prompt = sent_developer_prompt
@@ -647,6 +683,14 @@ class AppState:
                     await self._notify_text(event.message, "error")
 
             if not completed:
+                if (
+                    self.cancel_event.is_set()
+                    and created_response_id
+                    and self.client
+                    and self._cancelled_response_id != created_response_id
+                ):
+                    self._cancelled_response_id = created_response_id
+                    await self.client.cancel_response(created_response_id)
                 self.config.last_response_id = prev_last_id
                 self.config.last_response_model = prev_last_model
                 self._last_sent_developer_prompt = prev_dev
@@ -683,6 +727,7 @@ class AppState:
 
         self.is_processing = True
         self._active_response_id = response_id
+        self._cancelled_response_id = None
         self.status_message = "直前の回答を再読み込み中（追加課金なし）..."
         self.cancel_event.clear()
         self._cancel_dispatched = False
