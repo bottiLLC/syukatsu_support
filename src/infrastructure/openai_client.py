@@ -356,7 +356,7 @@ class OpenAIClient:
             err_exc = Exception(str(msg))
             if err_code:
                 err_exc.code = str(err_code)  # type: ignore[attr-defined]
-            return StreamError(message=f"\n{translate_api_error(err_exc)}")
+            return StreamError(message=f"\n{translate_api_error(err_exc)}", is_terminal_failure=True)
 
         elif event_type == "error":
             error_obj = getattr(event, "error", None)
@@ -373,7 +373,7 @@ class OpenAIClient:
             if err_code:
                 err_exc.code = str(err_code)  # type: ignore[attr-defined]
             translated = translate_api_error(err_exc)
-            return StreamError(message=f"\n{translated}")
+            return StreamError(message=f"\n{translated}", is_terminal_failure=True)
 
         return None
 

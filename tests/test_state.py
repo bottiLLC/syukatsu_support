@@ -24,16 +24,20 @@ import pytest
 from src.core.prompts import SHARED_BASE_PROMPT
 from src.models import (
     AnalysisMethod,
+    AppConfigDefaults,
     InputFileContent,
     InputTextContent,
     PromptCacheBreakpoint,
     PromptCacheOptions,
     ResponseRequestPayload,
+    RetrievedResponse,
+    StreamCancelled,
     StreamError,
     StreamResponseCreated,
     StreamResult,
     StreamTextDelta,
     StreamUsage,
+    UserConfig,
     ViewMode,
 )
 from src.state import AppState, build_input_messages
@@ -560,7 +564,7 @@ async def test_reload_promotes_pending_chain_handles_incomplete_cost_and_failed(
     assert state.cost_info != "Cost: $0.00000"
     assert state.config.last_response_id is None
 
-    # 2. failed -> error displayed, chain not promoted
+    # 2. failed -> error displayed, chain not promoted, reloadable state cleared
     logged.clear()
     mock_usecase.retrieve_response = AsyncMock(
         return_value=RetrievedResponse(
@@ -571,9 +575,14 @@ async def test_reload_promotes_pending_chain_handles_incomplete_cost_and_failed(
     )
     await state.reload_last_response()
     assert state.config.last_response_id is None
+    assert state.reloadable_response_id is None
     assert any(tag == "error" and "boom" in msg for tag, msg in logged)
 
     # 3. completed -> ai_replace & promotes pending chain
+    state.reloadable_response_id = "resp_reload_1"
+    state.reloadable_response_model = "gpt-6.2-sol"
+    state._pending_developer_prompt = "pending_dev"
+    state._pending_file_id = "file_pending"
     logged.clear()
     mock_usecase.retrieve_response = AsyncMock(
         return_value=RetrievedResponse(
@@ -1056,3 +1065,186 @@ async def test_handle_submit_extracts_trailing_vs_id_with_parentheses() -> None:
     assert len(captured) == 1
     assert captured[0].tools is not None
     assert captured[0].tools[0].vector_store_ids == ["vs_toyota_99"]
+
+
+@pytest.mark.asyncio
+async def test_set_view_mode_resets_conversation_chain_only_on_change() -> None:
+    """set_view_mode がモード変更時のみ会話チェーンをリセットすることを検証します。"""
+    state = AppState()
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.last_response_id = "resp_chain_1"
+    state.reloadable_response_id = "resp_chain_1"
+    state._last_sent_developer_prompt = "dev prompt"
+    state._sent_file_ids.add("file_1")
+
+    await state.set_view_mode(ViewMode.SIMPLE)
+    assert state.config.last_response_id == "resp_chain_1"
+    assert state.reloadable_response_id == "resp_chain_1"
+
+    await state.set_view_mode(ViewMode.ADVANCED)
+    assert state.config.view_mode == ViewMode.ADVANCED
+    assert state.config.last_response_id is None
+    assert state.reloadable_response_id is None
+    assert state._last_sent_developer_prompt is None
+    assert not state._sent_file_ids
+
+
+@pytest.mark.asyncio
+async def test_handle_preset_submit_simple_mode_overrides_without_mutating_config(tmp_path: Path) -> None:
+    """Simpleモードのプリセット実行が詳細モードの model/reasoning_effort を上書きせず初期値で送信することを検証します。"""
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%test")
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.active_pdf_path = str(pdf)
+    state.config.model = "gpt-6.1-terra"
+    state.config.reasoning_effort = "none"
+    state._uploaded_file_cache[(str(pdf.resolve()), pdf.stat().st_mtime_ns, pdf.stat().st_size)] = "file_pdf_1"
+    state.client = MagicMock()
+
+    captured: list[ResponseRequestPayload] = []
+
+    async def fake_stream(payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        captured.append(payload)
+        yield StreamResponseCreated(response_id="resp_simple_1")
+        yield StreamUsage(input_tokens=10, output_tokens=20, total_tokens=30)
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = fake_stream
+    state.llm_usecase = mock_usecase
+
+    await state.handle_preset_submit("財務分析")
+    assert len(captured) == 1
+    assert captured[0].model == AppConfigDefaults.DEFAULT_MODEL
+    assert captured[0].reasoning is not None
+    assert captured[0].reasoning.effort == AppConfigDefaults.DEFAULT_REASONING
+    assert state.config.model == "gpt-6.1-terra"
+    assert state.config.reasoning_effort == "none"
+    assert state.config.last_response_model == AppConfigDefaults.DEFAULT_MODEL
+
+
+@pytest.mark.asyncio
+async def test_reload_last_response_cancels_while_waiting_on_retrieve() -> None:
+    """reload_last_response が retrieve_response 待機中に cancel_event で即中断し状態クリアすることを検証します。"""
+    import asyncio
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.reloadable_response_id = "resp_wait_1"
+    state.reloadable_response_model = "gpt-6.2-sol"
+    state._pending_developer_prompt = "pending dev"
+    state._pending_file_id = "file_pending"
+
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    started = asyncio.Event()
+    blocker = asyncio.Event()
+
+    async def slow_retrieve(_resp_id: str) -> RetrievedResponse:
+        started.set()
+        await blocker.wait()
+        return RetrievedResponse(response_id="resp_wait_1", status="completed", output_text="too late")
+
+    mock_usecase = MagicMock()
+    mock_usecase.retrieve_response = slow_retrieve
+    state.llm_usecase = mock_usecase
+
+    reload_task = asyncio.create_task(state.reload_last_response())
+    await started.wait()
+    await state.cancel_generation()
+    await asyncio.wait_for(reload_task, timeout=2.0)
+
+    mock_client.cancel_response.assert_awaited_once_with("resp_wait_1")
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+    assert state._pending_developer_prompt is None
+    assert state._pending_file_id is None
+
+
+@pytest.mark.asyncio
+async def test_handle_submit_clears_reloadable_on_cancelled_and_terminal_error_and_inits_pending() -> None:
+    """StreamCancelled/終端StreamErrorでreloadable_*をクリアし、切断/Incompleteでは保持することを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.ADVANCED
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.client = MagicMock()
+    state._pending_developer_prompt = "stale dev"
+    state._pending_file_id = "stale_file"
+
+    # Case 1: StreamCancelled clears reloadable state
+    async def cancel_stream(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        assert state._pending_developer_prompt is None
+        assert state._pending_file_id is None
+        yield StreamResponseCreated(response_id="resp_cancel_1")
+        yield StreamCancelled(reason="cancelled")
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = cancel_stream
+    state.llm_usecase = mock_usecase
+    await state.handle_submit("質問", "dev", show_user_prompt=False)
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+    assert state._pending_developer_prompt is None
+    assert state._pending_file_id is None
+
+    # Case 2: StreamError(is_terminal_failure=True) clears reloadable state
+    async def failed_stream(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_fail_1")
+        yield StreamError(message="failed", is_terminal_failure=True)
+
+    mock_usecase.execute_analysis_stream = failed_stream
+    await state.handle_submit("質問", "dev", show_user_prompt=False)
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+    assert state._pending_developer_prompt is None
+    assert state._pending_file_id is None
+
+    # Case 3: disconnect StreamError(is_terminal_failure=False) preserves reloadable state
+    async def disconnect_stream(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_disc_1")
+        yield StreamError(message="disconnected", is_terminal_failure=False)
+
+    mock_usecase.execute_analysis_stream = disconnect_stream
+    await state.handle_submit("質問", "dev", show_user_prompt=False)
+    assert state.reloadable_response_id == "resp_disc_1"
+    assert state.reloadable_response_model == state.config.model
+
+    # Case 4: reload_last_response with status="failed" clears reloadable state
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(response_id="resp_disc_1", status="failed", error_message="boom")
+    )
+    await state.reload_last_response()
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+    assert state._pending_developer_prompt is None
+    assert state._pending_file_id is None
+
+
+@pytest.mark.asyncio
+async def test_app_state_init_does_not_schedule_refresh_vector_stores() -> None:
+    """AppState.__init__ は init_client(refresh_stores=False) を呼び自動更新タスクを起動しないことを検証します。"""
+    import asyncio
+    from unittest.mock import patch
+
+    mock_cfg = UserConfig(api_key="sk-init-test")
+    with (
+        patch("src.state.ConfigManager.load", return_value=mock_cfg),
+        patch.object(AppState, "refresh_vector_stores", new_callable=AsyncMock) as mock_refresh,
+    ):
+        state = AppState()
+        await asyncio.sleep(0)
+        assert state.client is not None
+        assert len(state._background_tasks) == 0
+        mock_refresh.assert_not_awaited()
+
+        # update_api_key keeps default refresh_stores=True
+        with patch.object(state, "save_config"):
+            await state.update_api_key("sk-init-test-2", silent=True)
+        await asyncio.sleep(0)
+        mock_refresh.assert_awaited_once()

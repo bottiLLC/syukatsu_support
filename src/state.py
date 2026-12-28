@@ -27,8 +27,10 @@ from src.models import (
     AppConfigDefaults,
     FileSearchTool,
     PromptCacheOptions,
+    ReasoningEffort,
     ReasoningOptions,
     ResponseRequestPayload,
+    RetrievedResponse,
     StreamCancelled,
     StreamError,
     StreamIncomplete,
@@ -94,7 +96,7 @@ class AppState:
         self._submitting_preset: bool = False
 
         if self.config.api_key:
-            self.init_client()
+            self.init_client(refresh_stores=False)
 
     async def _notify(self) -> None:
         """状態変更イベントをUIコールバックへ通知します。"""
@@ -124,20 +126,21 @@ class AppState:
             if asyncio.iscoroutine(res):
                 await res
 
-    def init_client(self) -> None:
+    def init_client(self, *, refresh_stores: bool = True) -> None:
         """APIキーに基づいて OpenAIClient および各ユースケースを初期化します。"""
         if self.config.api_key:
             self.client = OpenAIClient(self.config.api_key)
             self.llm_usecase = LLMUseCase(self.client)
             self.rag_usecase = RAGUseCase(self.client)
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                task = loop.create_task(self.refresh_vector_stores())
-                self._background_tasks.add(task)
-                task.add_done_callback(self._background_tasks.discard)
+            if refresh_stores:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    loop = None
+                if loop is not None:
+                    task = loop.create_task(self.refresh_vector_stores())
+                    self._background_tasks.add(task)
+                    task.add_done_callback(self._background_tasks.discard)
 
     def save_config(self) -> None:
         """現在のユーザー設定を永続化ファイルに保存します（失敗時は例外を送出）。"""
@@ -257,6 +260,8 @@ class AppState:
 
     async def set_view_mode(self, mode: ViewMode) -> None:
         """UI表示モードを切り替えて設定を保存します。"""
+        if mode != self.config.view_mode:
+            self.reset_conversation_chain()
         self.config.view_mode = mode
         self._save_config_best_effort()
         await self._notify()
@@ -373,16 +378,21 @@ class AppState:
             # かんたんモードではボタン押下ごとに新規チャット（過去のコンテキストおよびログ表示の消去）を開始
             await self.clear_context()
 
-            # シンプルモード初期値の適用
-            if self.config.view_mode == ViewMode.SIMPLE:
-                self.config.model = AppConfigDefaults.DEFAULT_MODEL
-                self.config.reasoning_effort = AppConfigDefaults.DEFAULT_REASONING
-
             user_query = (
                 "Analyze the attached Annual Securities Report (PDF) per the developer instructions "
                 "and write the report in Japanese with exact page and section citations."
             )
-            await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
+            # シンプルモード初期値の適用（詳細モードの設定は上書きしない）
+            if self.config.view_mode == ViewMode.SIMPLE:
+                await self.handle_submit(
+                    user_query,
+                    sys_prompt,
+                    show_user_prompt=False,
+                    model_override=AppConfigDefaults.DEFAULT_MODEL,
+                    reasoning_effort_override=AppConfigDefaults.DEFAULT_REASONING,
+                )
+            else:
+                await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
         finally:
             self._submitting_preset = False
 
@@ -391,10 +401,16 @@ class AppState:
         user_input: str,
         system_prompt: str,
         show_user_prompt: bool = True,
+        *,
+        model_override: str | None = None,
+        reasoning_effort_override: ReasoningEffort | None = None,
     ) -> None:
         """ユーザーリクエストを検証し、LLM分析ストリーミングを実行・監視します。"""
         if self.is_processing or not user_input.strip():
             return
+
+        effective_model = model_override or self.config.model
+        effective_reasoning: ReasoningEffort = reasoning_effort_override or self.config.reasoning_effort
 
         if not self.config.api_key or not self.client:
             await self._notify_error(
@@ -411,10 +427,10 @@ class AppState:
             await self._notify_error("プロンプト読み込みエラー", self.prompt_manager.load_error)
             return
 
-        if self.config.reasoning_effort == "none" and not supports_reasoning_none(self.config.model):
+        if effective_reasoning == "none" and not supports_reasoning_none(effective_model):
             await self._notify_error(
                 "設定エラー",
-                f"{self.config.model} では推論強度「none」は使用できません。",
+                f"{effective_model} では推論強度「none」は使用できません。",
             )
             return
 
@@ -455,6 +471,8 @@ class AppState:
         self.cancel_event.clear()
         self._cancel_dispatched = False
         self.is_processing = True
+        self._pending_developer_prompt = None
+        self._pending_file_id = None
         self._active_response_id = None
         self._cancelled_response_id = None
         try:
@@ -476,7 +494,7 @@ class AppState:
                 if self.cancel_event.is_set():
                     return
 
-            explicit_cache = supports_explicit_prompt_cache(self.config.model)
+            explicit_cache = supports_explicit_prompt_cache(effective_model)
             req_input, sent_developer_prompt, attached_file_id = build_input_messages(
                 user_input,
                 system_prompt,
@@ -494,15 +512,15 @@ class AppState:
             else:
                 prompt_cache_key = "syukatsu:chat"
 
-            self.status_message = f"{self.config.model} ({self.config.reasoning_effort}) で分析中..."
+            self.status_message = f"{effective_model} ({effective_reasoning}) で分析中..."
             await self._notify()
 
             try:
-                max_output_tokens = calculate_max_output_tokens(self.config.model)
+                max_output_tokens = calculate_max_output_tokens(effective_model)
                 payload = ResponseRequestPayload(
-                    model=self.config.model,
+                    model=effective_model,
                     input=req_input,
-                    reasoning=ReasoningOptions(effort=self.config.reasoning_effort),
+                    reasoning=ReasoningOptions(effort=effective_reasoning),
                     previous_response_id=prev_id,
                     prompt_cache_key=prompt_cache_key,
                     # Turn 1 の明示的 prompt_cache_breakpoint と Turn 2 以降の自動キャッシュを両立させる
@@ -531,6 +549,7 @@ class AppState:
             prev_files = set(self._sent_file_ids)
             created_response_id: str | None = None
             completed = False
+            terminal_failure_or_cancelled = False
 
             stream = self.llm_usecase.execute_analysis_stream(payload, self.cancel_event)
             async for event in stream:
@@ -547,14 +566,14 @@ class AppState:
                             await self.client.cancel_response(created_response_id)
                         break
                     self.reloadable_response_id = event.response_id
-                    self.reloadable_response_model = self.config.model
+                    self.reloadable_response_model = effective_model
                     self._pending_developer_prompt = sent_developer_prompt
                     self._pending_file_id = attached_file_id
                     await self._notify()
                 elif isinstance(event, StreamUsage):
                     completed = True
                     self.config.last_response_id = created_response_id or self.reloadable_response_id
-                    self.config.last_response_model = self.config.model
+                    self.config.last_response_model = effective_model
                     if sent_developer_prompt is not None:
                         self._last_sent_developer_prompt = sent_developer_prompt
                     if attached_file_id is not None:
@@ -562,12 +581,12 @@ class AppState:
                     self._pending_developer_prompt = None
                     self._pending_file_id = None
                     self._save_config_best_effort()
-                    self.cost_info = CostCalculator.calculate(self.config.model, event)
+                    self.cost_info = CostCalculator.calculate(effective_model, event)
                     await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                     await self._notify()
                 elif isinstance(event, StreamIncomplete):
                     if event.usage is not None:
-                        self.cost_info = CostCalculator.calculate(self.config.model, event.usage)
+                        self.cost_info = CostCalculator.calculate(effective_model, event.usage)
                         await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                     reason_label = event.reason or "不明"
                     await self._notify_text(
@@ -575,11 +594,14 @@ class AppState:
                         "error",
                     )
                 elif isinstance(event, StreamCancelled):
+                    terminal_failure_or_cancelled = True
                     await self._notify_text(
                         "\n[キャンセル] サーバー側で生成がキャンセルされました。\n",
                         "error",
                     )
                 elif isinstance(event, StreamError):
+                    if event.is_terminal_failure:
+                        terminal_failure_or_cancelled = True
                     await self._notify_text(event.message, "error")
 
             if not completed:
@@ -595,7 +617,7 @@ class AppState:
                 self.config.last_response_model = prev_last_model
                 self._last_sent_developer_prompt = prev_dev
                 self._sent_file_ids = prev_files
-                if self.cancel_event.is_set():
+                if self.cancel_event.is_set() or terminal_failure_or_cancelled:
                     self.reloadable_response_id = None
                     self.reloadable_response_model = None
                     self._pending_developer_prompt = None
@@ -651,8 +673,23 @@ class AppState:
             self._pending_file_id = None
 
         try:
-            retrieved = await self.llm_usecase.retrieve_response(response_id)
-            if self.cancel_event.is_set():
+            retrieve_task: asyncio.Task[RetrievedResponse] = asyncio.create_task(
+                self.llm_usecase.retrieve_response(response_id)
+            )
+            cancel_task: asyncio.Task[bool] = asyncio.create_task(self.cancel_event.wait())
+            retrieved: RetrievedResponse | None = None
+            try:
+                wait_tasks: set[asyncio.Task[Any]] = {retrieve_task, cancel_task}
+                done, _ = await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
+                if not self.cancel_event.is_set() and retrieve_task in done:
+                    retrieved = retrieve_task.result()
+            finally:
+                for task in (retrieve_task, cancel_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(retrieve_task, cancel_task, return_exceptions=True)
+
+            if self.cancel_event.is_set() or retrieved is None:
                 if self.client and self._cancelled_response_id != response_id:
                     self._cancelled_response_id = response_id
                     await self.client.cancel_response(response_id)
@@ -675,6 +712,7 @@ class AppState:
                 await self._notify()
                 await self._notify_text("", "ai_replace")
                 stream_cancelled = False
+                terminal_failure = False
                 stream = self.llm_usecase.resume_response_stream(
                     response_id,
                     starting_after=None,
@@ -706,13 +744,15 @@ class AppState:
                         await self._notify_text(f"\n\n[{self.cost_info}]\n", "info")
                         await self._notify()
                     elif isinstance(event, StreamError):
+                        if event.is_terminal_failure:
+                            terminal_failure = True
                         await self._notify_text(event.message, "error")
-                if self.cancel_event.is_set() or stream_cancelled:
+                if self.cancel_event.is_set() or stream_cancelled or terminal_failure:
                     if self.cancel_event.is_set() and self.client and self._cancelled_response_id != response_id:
                         self._cancelled_response_id = response_id
                         await self.client.cancel_response(response_id)
                     _clear_reloadable_state()
-            elif retrieved.status == "cancelled":
+            elif retrieved.status in {"cancelled", "failed"}:
                 _clear_reloadable_state()
                 if retrieved.output_text:
                     await self._notify_text(retrieved.output_text, "ai_replace")

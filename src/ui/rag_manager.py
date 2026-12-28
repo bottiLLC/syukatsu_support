@@ -359,6 +359,7 @@ class RAGManagerDialog:
             files: list[dict[str, Any]] = await self.rag_usecase.list_files_in_store(store_id)
             if self._is_closed or seq != self._files_load_seq or store_id != self.current_store_id:
                 return
+            self.current_store_file_count = len(files)
             if not files:
                 self._set_status("No files found.")
                 self.file_table.rows.clear()
@@ -635,7 +636,11 @@ class RAGManagerDialog:
         dlg_modal = ft.AlertDialog(
             modal=True,
             title=ft.Text("確認"),
-            content=ft.Text("本当にこのファイルを削除しますか？"),
+            content=ft.Text(
+                "このファイルを削除しますか？\n"
+                "Vector Storeからの登録解除だけでなく、OpenAIストレージ上の物理ファイル本体も削除されます"
+                "（他のVector Storeで同一ファイルを参照している場合も利用不可になります）。"
+            ),
             actions=[
                 ft.TextButton("はい", on_click=confirm_del),
                 ft.TextButton("いいえ", on_click=cancel_del),

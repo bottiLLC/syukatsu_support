@@ -323,6 +323,7 @@ class StreamError(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     message: str
+    is_terminal_failure: bool = False
 
 
 class StreamStatusNotice(BaseModel):

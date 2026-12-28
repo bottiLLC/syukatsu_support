@@ -39,7 +39,7 @@ _NUMBERED_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+[.)]\s+(.+)$")
 _QUOTE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^>\s*(.*)$")
 _HR_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$")
 _BOLD_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(\*\*.*?\*\*)")
-_TABLE_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\\)\|")
+_UNESCAPED_PIPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\\)(?:\\\\)*\|")
 _SEP_CELL_PATTERN: Final[re.Pattern[str]] = re.compile(r"^:?-{1,}:?$")
 
 
@@ -71,7 +71,26 @@ def _parse_table_row(line: str) -> list[str]:
         trailing_bs = len(prefix) - len(prefix.rstrip("\\"))
         if trailing_bs % 2 == 0:
             trimmed = prefix
-    return [cell.replace(r"\|", "|").strip() for cell in _TABLE_SPLIT_PATTERN.split(trimmed)]
+    cells: list[str] = []
+    buf: list[str] = []
+    backslashes = 0
+    for ch in trimmed:
+        if ch == "\\":
+            backslashes += 1
+            buf.append(ch)
+        elif ch == "|":
+            if backslashes % 2 == 1:
+                buf.pop()
+                buf.append("|")
+            else:
+                cells.append("".join(buf).strip())
+                buf = []
+            backslashes = 0
+        else:
+            backslashes = 0
+            buf.append(ch)
+    cells.append("".join(buf).strip())
+    return cells
 
 
 def _is_table_separator(line: str) -> bool:
@@ -161,6 +180,8 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
     _apply_style_font(doc.styles["Normal"], "Segoe UI", "Yu Gothic UI", RGBColor(0x2C, 0x3E, 0x50), Pt(10.5))
     for lvl in range(1, 7):
         _apply_style_font(doc.styles[f"Heading {lvl}"], "Segoe UI", "Yu Gothic UI", RGBColor(0x1B, 0x36, 0x5D))
+    if "Quote" in doc.styles:
+        _apply_style_font(doc.styles["Quote"], "Segoe UI", "Yu Gothic UI", RGBColor(0x2C, 0x3E, 0x50))
 
     lines = _sanitize_xml_text(markdown_text).splitlines()
     table_buffer: list[str] = []
@@ -191,7 +212,7 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
 
         # テーブル行の判定（両端パイプ形式 + 外枠パイプ省略GFM形式）
         is_piped_row = stripped.startswith("|") and stripped.endswith("|")
-        has_unescaped_pipe = bool(_TABLE_SPLIT_PATTERN.search(stripped))
+        has_unescaped_pipe = bool(_UNESCAPED_PIPE_PATTERN.search(stripped))
         is_pipeless_table_start = (
             not table_buffer
             and has_unescaped_pipe

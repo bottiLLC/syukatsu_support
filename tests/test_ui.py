@@ -190,12 +190,21 @@ async def test_preset_submit_resets_context_and_suppresses_user_prompt(
     # handle_submit をモックして呼び出し引数を検証
     recorded_calls: list[dict[str, object]] = []
 
-    async def mock_handle_submit(user_input: str, system_prompt: str, show_user_prompt: bool = True) -> None:
+    async def mock_handle_submit(
+        user_input: str,
+        system_prompt: str,
+        show_user_prompt: bool = True,
+        *,
+        model_override: str | None = None,
+        reasoning_effort_override: str | None = None,
+    ) -> None:
         recorded_calls.append(
             {
                 "user_input": user_input,
                 "system_prompt": system_prompt,
                 "show_user_prompt": show_user_prompt,
+                "model_override": model_override,
+                "reasoning_effort_override": reasoning_effort_override,
             }
         )
 
@@ -336,10 +345,14 @@ async def test_simple_mode_preset_keeps_gpt_6_2_sol(
     state.config.model = previous_model
     state.config.active_pdf_path = str(pdf_file)
 
-    monkeypatch.setattr(state, "handle_submit", AsyncMock())
+    mock_submit = AsyncMock()
+    monkeypatch.setattr(state, "handle_submit", mock_submit)
     await state.handle_preset_submit(MODE_FINANCIAL)
 
-    assert state.config.model == "gpt-6.2-sol"
+    assert state.config.model == previous_model
+    mock_submit.assert_awaited_once()
+    assert mock_submit.call_args.kwargs["model_override"] == "gpt-6.2-sol"
+    assert mock_submit.call_args.kwargs["reasoning_effort_override"] == "high"
 
 
 @pytest.mark.asyncio
@@ -877,3 +890,28 @@ async def test_ui_model_change_keeps_draft_input_and_vs_change_resets_chain() ->
     await app._on_dropdown_sync(MagicMock())
     assert state.config.last_response_id is None
     assert state.reloadable_response_id is None
+
+
+@pytest.mark.asyncio
+async def test_ui_on_mode_change_resets_ai_message_refs_and_chain() -> None:
+    """モード切替時に current_ai_message / last_ai_message がリセットされることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.last_response_id = "resp_mode_1"
+    app = SyukatsuSupportApp(page, state)
+
+    marker = ft.Markdown(value="hello")
+    app.current_ai_message = marker
+    app.last_ai_message = marker
+
+    app.mode_segment.selected = [ViewMode.ADVANCED.value]
+    await app._on_mode_change(MagicMock())
+
+    assert state.config.view_mode == ViewMode.ADVANCED
+    assert state.config.last_response_id is None
+    assert app.current_ai_message is None
+    assert app.last_ai_message is None

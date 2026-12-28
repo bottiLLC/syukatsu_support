@@ -47,6 +47,8 @@ def run_smoke_test(report_path: Path | None = None) -> dict[str, Any]:
         from src.ui import SyukatsuSupportApp  # noqa: F401
 
         pm = PromptManager()
+        if pm.load_error:
+            errors.append(pm.load_error)
         modes = pm.get_all_modes()
         modes_count = len(modes)
         if not pm.filepath.is_file():

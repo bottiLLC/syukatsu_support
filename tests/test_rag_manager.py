@@ -145,6 +145,7 @@ async def test_rag_manager_refresh_stores_syncs_file_count_and_preserves_rows_on
     # 0 -> 1 updates guard count so deletion is blocked
     dialog._close_sub_dialog(page.overlay[-1])
     rag_usecase.list_vector_stores = AsyncMock(return_value=[make_store(1)])
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[{"id": "f1", "filename": "doc.pdf", "created_at": 1}])
     await dialog.refresh_stores()
     assert dialog.current_store_file_count == 1
     await dialog._on_delete_store(MagicMock())
@@ -317,6 +318,9 @@ async def test_rag_manager_close_cancels_active_tasks_and_delete_file_refreshes_
     page.run_task = run_sync
     await dialog._on_delete_file(MagicMock())
     dlg_confirm = page.overlay[-1]
+    assert isinstance(dlg_confirm.content, ft.Text)
+    assert "OpenAIストレージ上の物理ファイル本体も削除" in str(dlg_confirm.content.value)
+    assert "他のVector Store" in str(dlg_confirm.content.value)
     yes_btn = next(a for a in dlg_confirm.actions if isinstance(a, ft.TextButton) and a.content == "はい")
     assert callable(yes_btn.on_click)
     yes_btn.on_click(MagicMock())  # type: ignore[call-arg]
@@ -325,6 +329,30 @@ async def test_rag_manager_close_cancels_active_tasks_and_delete_file_refreshes_
     await coro_fn(*args)  # type: ignore[operator]
     refresh_mock.assert_awaited_once()
     assert "partial fail" in str(dialog.status_text.value)
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_refresh_files_syncs_file_count() -> None:
+    """refresh_files が取得結果の件数で current_store_file_count を同期することを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+    rag_usecase = MagicMock()
+    rag_usecase.list_files_in_store = AsyncMock(
+        return_value=[
+            {"id": "f1", "filename": "a.pdf", "created_at": 1700000000},
+            {"id": "f2", "filename": "b.pdf", "created_at": 1700000001},
+        ]
+    )
+    dialog = RAGManagerDialog(page, rag_usecase)
+    dialog.current_store_id = "vs_sync"
+    dialog.current_store_file_count = 0
+
+    await dialog.refresh_files("vs_sync")
+    assert dialog.current_store_file_count == 2
+
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[])
+    await dialog.refresh_files("vs_sync")
+    assert dialog.current_store_file_count == 0
 
 
 @pytest.mark.asyncio

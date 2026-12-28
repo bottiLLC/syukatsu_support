@@ -201,6 +201,17 @@ def translate_api_error(e: Exception) -> str:
                 "■ 原因: 組織アカウントに設定されている月間の利用上限額（Usage Limit / Spend Limit）に到達しました。\n"
                 "■ 対応方法: OpenAI管理画面のLimits設定で月間上限額を引き上げるか、翌月1日の上限リセットをお待ちください。"
             )
+        # 明示的な短期レート制限（本文に billing / quota 語句が含まれていても残高不足へ誤分類しない）
+        if (
+            code_str == "rate_limit_exceeded"
+            and "insufficient_quota" not in lower_err
+            and "credit_balance_exhausted" not in lower_err
+        ):
+            return (
+                "【一時的な利用制限】 (RateLimitError: 429)\n"
+                "■ 原因: 短時間でのリクエスト回数（RPM）またはトークン消費量（TPM）の上限に達しました。\n"
+                "■ 対応方法: 数十秒〜数分ほど時間を置いてから再度お試しください。"
+            )
         # クレジット残高不足
         if (
             "insufficient_quota" in code_str

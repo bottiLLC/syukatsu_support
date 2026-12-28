@@ -626,6 +626,20 @@ def test_app_smoke_test(tmp_path: Path) -> None:
     assert report_path.is_file()
 
 
+def test_app_smoke_test_reports_prompt_load_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PromptManager.load_error が設定されている場合に run_smoke_test が error ステータスを返すことを検証します。"""
+    from src.core.prompts import PromptManager
+
+    def fake_load(self: PromptManager) -> None:
+        self.load_error = "broken system_prompts.json"
+        self._prompts = {f"m{i}": "" for i in range(4)}
+
+    monkeypatch.setattr(PromptManager, "_load", fake_load)
+    result = root_app.run_smoke_test()
+    assert result["status"] == "error"
+    assert "broken system_prompts.json" in result["errors"]
+
+
 def test_app_smoke_test_frozen_branch_checks_flet_view_and_data_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

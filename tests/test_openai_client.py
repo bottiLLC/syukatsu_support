@@ -653,7 +653,7 @@ def test_is_retryable_exception_handles_flat_rate_limit_body_and_spend_limit() -
 
 
 def test_process_event_response_failed_propagates_error_code() -> None:
-    """response.failed イベントの error.code が translate_api_error に伝播することを検証します。"""
+    """response.failed および error イベントが error.code を伝播し is_terminal_failure=True になることを検証します。"""
     client = OpenAIClient("test-key")
     failed_event = MagicMock()
     failed_event.type = "response.failed"
@@ -663,3 +663,17 @@ def test_process_event_response_failed_propagates_error_code() -> None:
     res = client._process_event(failed_event)
     assert isinstance(res, StreamError)
     assert "OpenAIサーバーエラー" in res.message
+    assert res.is_terminal_failure is True
+
+    err_event = MagicMock()
+    err_event.type = "error"
+    err_event.code = "server_error"
+    err_event.message = "Stream error"
+    err_event.error = None
+
+    err_res = client._process_event(err_event)
+    assert isinstance(err_res, StreamError)
+    assert err_res.is_terminal_failure is True
+
+    default_err = StreamError(message="disconnected")
+    assert default_err.is_terminal_failure is False

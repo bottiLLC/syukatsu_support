@@ -227,3 +227,31 @@ def test_export_markdown_pipeless_gfm_table_nested_lists_and_heading_east_asia_f
     h1_rpr = doc.styles["Heading 1"]._element.get_or_add_rPr()
     h1_rfonts = h1_rpr.get_or_add_rFonts()
     assert h1_rfonts.get(qn("w:eastAsia")) == "Yu Gothic UI"
+
+
+def test_parse_table_row_even_and_odd_backslashes_and_quote_font(tmp_path: Path) -> None:
+    """偶数バックスラッシュ直後の | はセル区切り、奇数バックスラッシュはリテラル | となり、Quote フォントが設定されることを検証します。"""
+    from docx.oxml.ns import qn
+
+    from src.core.docx_exporter import _parse_table_row
+
+    assert _parse_table_row(r"| a\\|b | c\|d | e\\\|f |") == [r"a\\", "b", "c|d", r"e\\|f"]
+
+    sample_md = """| 列1 | 列2 |
+| --- | --- |
+| 値1\\\\|値2 |
+
+> 引用テキスト
+"""
+    output_file = tmp_path / "backslash_quote.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    doc = docx.Document(str(result_path))
+
+    assert len(doc.tables) == 1
+    assert doc.tables[0].cell(1, 0).text == "値1\\\\"
+    assert doc.tables[0].cell(1, 1).text == "値2"
+
+    quote_style = doc.styles["Quote"]
+    assert quote_style.font.name == "Segoe UI"
+    quote_rfonts = quote_style._element.get_or_add_rPr().get_or_add_rFonts()
+    assert quote_rfonts.get(qn("w:eastAsia")) == "Yu Gothic UI"

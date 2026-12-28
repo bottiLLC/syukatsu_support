@@ -230,7 +230,12 @@ class SyukatsuSupportApp:
         if not self.mode_segment.selected:
             return
         new_mode = next(iter(self.mode_segment.selected))
-        await self.state.set_view_mode(ViewMode(new_mode))
+        target_mode = ViewMode(new_mode)
+        mode_changed = target_mode != self.state.config.view_mode
+        await self.state.set_view_mode(target_mode)
+        if mode_changed:
+            self.current_ai_message = None
+            self.last_ai_message = None
 
     async def _on_pick_pdf(self, _e: ft.Event[Any]) -> None:
         """ファイルピッカーを起動し、有価証券報告書 (PDF) を指定します。"""

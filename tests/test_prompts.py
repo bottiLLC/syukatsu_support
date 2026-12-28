@@ -118,6 +118,15 @@ def test_legacy_mode_mapping_backward_compatibility() -> None:
     assert len(manager.get_prompt("有価証券報告書 -財務分析-")) > 100
 
 
+def test_prompts_property_returns_defensive_copy() -> None:
+    """prompts プロパティの変更が内部辞書に影響しないことを検証します。"""
+    manager = PromptManager()
+    copied = manager.prompts
+    copied["mutated"] = "should not leak"
+    assert "mutated" not in manager.prompts
+    assert manager.get_prompt("mutated") == ""
+
+
 def test_prompt_manager_non_dict_json_falls_back(tmp_path: Path) -> None:
     """system_prompts.json のルートが辞書以外の場合もフォールバックまたは空文字エラー状態になることを検証します。"""
     bad_file = tmp_path / "system_prompts.json"

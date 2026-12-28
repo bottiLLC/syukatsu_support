@@ -119,5 +119,5 @@ class PromptManager:
 
     @property
     def prompts(self) -> dict[str, str]:
-        """保持している全プロンプトの辞書を返します。"""
-        return self._prompts
+        """保持している全プロンプトの辞書コピーを返します。"""
+        return dict(self._prompts)

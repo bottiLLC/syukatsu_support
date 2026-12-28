@@ -305,3 +305,22 @@ def test_server_error_code_and_no_auto_retry_wording_on_429() -> None:
     msg_429 = src_translate(rate_err)
     assert "自動リトライが行われますが" not in msg_429
     assert "一時的な利用制限" in msg_429
+
+
+def test_rate_limit_exceeded_not_misclassified_by_billing_or_quota_words() -> None:
+    """code='rate_limit_exceeded' は本文に billing/quota 語句があっても一時的な利用制限として分類されることを検証します。"""
+    rate_err = openai.RateLimitError(
+        message="Rate limit reached; upgrade your billing quota tier for higher TPM.",
+        response=MagicMock(status_code=429, headers={}),
+        body={"code": "rate_limit_exceeded"},
+    )
+    msg = src_translate(rate_err)
+    assert "【一時的な利用制限】 (RateLimitError: 429)" in msg
+    assert "クレジット残高不足" not in msg
+
+    quota_err = openai.RateLimitError(
+        message="You exceeded your current quota, please check your plan and billing details.",
+        response=MagicMock(status_code=429, headers={}),
+        body={"code": "insufficient_quota"},
+    )
+    assert "【クレジット残高不足】" in src_translate(quota_err)
