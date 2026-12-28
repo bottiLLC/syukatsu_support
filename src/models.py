@@ -25,7 +25,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from src import APP_VERSION
 
@@ -87,6 +87,9 @@ class UserConfig(BaseModel):
     """実行時のユーザー設定を表すPydanticモデル。"""
 
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    _api_key_from_env: bool = PrivateAttr(default=False)
+    _persisted_api_key: str | None = PrivateAttr(default=None)
 
     app_version: str = Field(
         default=APP_VERSION,

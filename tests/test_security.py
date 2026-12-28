@@ -337,3 +337,33 @@ def test_config_manager_load_preserves_file_on_transient_oserror(
     assert loaded.api_key is None
     assert config_file.read_text(encoding="utf-8") == original_content
     assert not config_file.with_suffix(".json.corrupt").exists()
+
+
+def test_config_manager_save_does_not_overwrite_disk_key_when_env_override_active(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OPENAI_API_KEY 環境変数が有効な状態で ConfigManager.save を実行してもディスク上のキーが上書きされないことを検証します。"""
+    from src import APP_VERSION
+
+    target_data = tmp_path / "data"
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", target_data / "config.json")
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    ConfigManager.save(UserConfig(app_version=APP_VERSION, api_key="sk-disk"))
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    loaded = ConfigManager.load()
+    assert loaded.api_key == "sk-env"
+
+    # バックグラウンド保存相当を実行
+    loaded.use_file_search = True
+    ConfigManager.save(loaded)
+
+    # 環境変数解除後に再読込してもディスク上のキーが保持されていること
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    reloaded = ConfigManager.load()
+    assert reloaded.api_key == "sk-disk"
+    assert reloaded.use_file_search is True

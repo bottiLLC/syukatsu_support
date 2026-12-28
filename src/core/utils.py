@@ -46,15 +46,16 @@ def is_msix_packaged() -> bool:
 
 
 def get_app_data_dir() -> Path:
-    """実行環境に応じた書き込み可能なアプリケーションデータディレクトリを返します。
-
-    - パッケージ化実行時 (frozen): `%LOCALAPPDATA%\\BottiLLC\\SyukatsuSupport`
-      (MSIX サンドボックス内では OS によりパッケージ専用領域へ自動仮想化されます)
-    - 開発・テスト実行時: プロジェクトルート配下の `./data`
-    """
+    """実行環境に応じた書き込み可能なアプリケーションデータディレクトリを返します。"""
     if is_frozen():
         local_app_data = os.environ.get("LOCALAPPDATA")
-        base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+        if os.name == "nt" or local_app_data:
+            base = Path(local_app_data) if local_app_data else (Path.home() / "AppData" / "Local")
+        elif sys.platform == "darwin":
+            base = Path.home() / "Library" / "Application Support"
+        else:
+            xdg_data = os.environ.get("XDG_DATA_HOME")
+            base = Path(xdg_data) if xdg_data else (Path.home() / ".local" / "share")
         return base / "BottiLLC" / "SyukatsuSupport"
     return Path(__file__).resolve().parent.parent.parent / "data"
 

@@ -111,8 +111,12 @@ from src.state import AppState, build_input_messages
             None,
             "file-2",
         ),
-        # Turn 2: プロンプト空
-        ("", "resp_1", "財務分析ルール", None, frozenset(), False, ["user"], False, None, None),
+        # Turn 2: モードあり -> プロンプトなし（リセット指示を developer として送信）
+        ("", "resp_1", "財務分析ルール", None, frozenset(), False, ["developer", "user"], False, "", None),
+        # Turn 3: リセット済み -> プロンプトなし（重複送信しない）
+        ("", "resp_2", "", None, frozenset(), False, ["user"], False, None, None),
+        # Turn 2: Turn 1 プロンプトなし(None) -> 新ルール（SHARED_BASE_PROMPT を補完して送信）
+        ("新ルール", "resp_1", None, None, frozenset(), False, ["developer", "user"], False, "新ルール", None),
     ],
 )
 def test_build_input_messages(
@@ -147,6 +151,25 @@ def test_build_input_messages(
     user_msg = msgs[-1]
     assert user_msg.role == "user"
     assert any(isinstance(c, InputTextContent) and c.text == "質問テキスト" for c in user_msg.content)
+
+
+def test_build_input_messages_turn2_from_no_prompt_prepends_shared_base_prompt() -> None:
+    """Turn 1 がプロンプトなし(None)のあと Turn 2 でルールを設定した際、SHARED_BASE_PROMPT が補完されることを検証します。"""
+    from src.core.prompts import SHARED_BASE_PROMPT
+
+    msgs, sent_dev, attached_file = build_input_messages(
+        "質問テキスト",
+        "新ルール",
+        prev_response_id="resp_1",
+        last_sent_developer_prompt=None,
+    )
+    assert [m.role for m in msgs] == ["developer", "user"]
+    assert sent_dev == "新ルール"
+    assert attached_file is None
+    dev_content = msgs[0].content[0]
+    assert isinstance(dev_content, InputTextContent)
+    assert SHARED_BASE_PROMPT in dev_content.text
+    assert "新ルール" in dev_content.text
 
 
 @pytest.mark.asyncio

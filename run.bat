@@ -8,8 +8,6 @@ echo   App Launcher (Windows / Python-only Environment)
 echo ===================================================
 echo.
 
-:: 0. Force uv to use local system Python (disable downloading Python binaries)
-set "UV_PYTHON_PREFERENCE=only-system"
 
 :: 1. Auto-detect existing uv in standard locations
 where uv >nul 2>&1
@@ -105,7 +103,7 @@ echo [INFO] Working directory: %PROJ_ROOT%
 :: 4. Auto-create .venv and sync package dependencies
 if not exist ".venv" (
     echo [INFO] Creating virtual environment...
-    %UV_CMD% venv --python python
+    %UV_CMD% venv --python ">=3.14"
     if !errorlevel! neq 0 (
         echo [ERROR] Failed to create virtual environment .venv.
         echo.

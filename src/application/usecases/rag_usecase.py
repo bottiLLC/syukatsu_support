@@ -45,25 +45,31 @@ class RAGUseCase:
         return await self.client.delete_vector_store(vector_store_id=store_id)
 
     async def list_files_in_store(self, store_id: str) -> list[dict[str, Any]]:
-        """指定された Vector Store 内の全ファイルのメタデータを取得します。"""
+        """指定された Vector Store 内の全ファイルのメタデータを並列取得します（物理ファイル欠損時もフォールバック行を返却）。"""
         vs_files = await self.client.list_files_in_store(vector_store_id=store_id)
-        file_details: list[dict[str, Any]] = []
+        if not vs_files:
+            return []
 
-        if vs_files:
-            for vf in vs_files:
+        sem = asyncio.Semaphore(8)
+
+        async def _fetch_meta(vf: Any) -> dict[str, Any]:
+            async with sem:
                 try:
                     f = await self.client.retrieve_file(vf.id)
-                    file_details.append(
-                        {
-                            "id": f.id,
-                            "filename": f.filename,
-                            "created_at": f.created_at,
-                        }
-                    )
+                    return {
+                        "id": f.id,
+                        "filename": f.filename,
+                        "created_at": f.created_at,
+                    }
                 except Exception as e:
                     log.warning("ファイルのメタデータの取得に失敗しました", file_id=vf.id, error=str(e))
-                    continue
-        return file_details
+                    return {
+                        "id": vf.id,
+                        "filename": "(削除済みまたは取得不可のファイル)",
+                        "created_at": int(getattr(vf, "created_at", 0) or 0),
+                    }
+
+        return list(await asyncio.gather(*(_fetch_meta(vf) for vf in vs_files)))
 
     async def upload_and_index_file(self, file_path: str, store_id: str) -> None:
         """ファイルをストレージにアップロードし、Vector Store へ関連付け（インデックス）します。"""
@@ -108,4 +114,10 @@ class RAGUseCase:
                 store_id=store_id,
                 file_id=file_id,
             )
-        await self.client.delete_file(file_id=file_id)
+        try:
+            await self.client.delete_file(file_id=file_id)
+        except NotFoundError:
+            log.info(
+                "Storage 上の物理ファイルは既に削除済みです",
+                file_id=file_id,
+            )

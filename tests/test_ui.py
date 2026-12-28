@@ -800,3 +800,80 @@ async def test_ui_on_save_log_excludes_status_messages(monkeypatch: pytest.Monke
     assert len(captured_content) == 1
     assert "analyzing..." not in captured_content[0]
     assert "# 最終レポート" in captured_content[0]
+
+
+@pytest.mark.asyncio
+async def test_ui_ai_replace_removes_disconnect_error_and_save_excludes_error_info(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ai_replace 後に切断エラー ft.Text が除去され、_on_save_log が error / info を保存本文から除外することを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    await app._append_log('{"markdown_content": "# 途中出力"}', "ai")
+    await app._append_log("[切断エラー] 接続が切れました", "error")
+    assert any(getattr(c, "data", None) == "error" for c in app.chat_list.controls)
+
+    await app._append_log('{"markdown_content": "# 復元済み全文"}', "ai_replace")
+    assert not any(getattr(c, "data", None) == "error" for c in app.chat_list.controls)
+
+    # error / info を再追加しても _on_save_log の本文から除外されること
+    await app._append_log("[Cost: $0.05]", "info")
+    await app._append_log("[再読み込み完了]", "info")
+    await app._append_log("[注意] 途中終了", "error")
+
+    captured_cb: list[object] = []
+    captured_content: list[str] = []
+    monkeypatch.setattr(
+        "src.ui.app_view.open_save_format_dialog",
+        lambda p, *, on_select_format: captured_cb.append(on_select_format),
+    )
+    fake_picker = MagicMock()
+    fake_picker.save_file = AsyncMock(return_value="C:/tmp/out.txt")
+    monkeypatch.setattr(ft, "FilePicker", lambda: fake_picker)
+    monkeypatch.setattr(
+        "src.ui.app_view.save_report_file",
+        lambda content, path, fmt: captured_content.append(content),
+    )
+
+    await app._on_save_log(MagicMock())
+    assert len(captured_cb) == 1
+    await captured_cb[0]("txt")  # type: ignore[operator]
+    assert len(captured_content) == 1
+    assert "# 復元済み全文" in captured_content[0]
+    assert "Cost: $0.05" not in captured_content[0]
+    assert "再読み込み完了" not in captured_content[0]
+    assert "途中終了" not in captured_content[0]
+
+
+@pytest.mark.asyncio
+async def test_ui_model_change_keeps_draft_input_and_vs_change_resets_chain() -> None:
+    """モデル変更時に未送信テキストが維持され、vs_combo 変更時に会話チェーンがリセットされることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.model = "gpt-6.2-sol"
+    state.config.last_response_id = "resp_1"
+    state.config.current_vector_store_id = "Store A (vs_a)"
+    app = SyukatsuSupportApp(page, state)
+    await app._update_vs_combo(["Store A (vs_a)", "Store B (vs_b)"])
+
+    app.input_field.value = "下書き中の質問"
+    app.model_combo.value = "gpt-6.1-terra"
+    await app._on_model_change(MagicMock())
+    assert app.input_field.value == "下書き中の質問"
+    assert state.config.last_response_id is None
+
+    # Vector Store 実ID変更時も会話チェーンがリセットされること
+    state.config.last_response_id = "resp_2"
+    state.reloadable_response_id = "resp_2"
+    app.vs_combo.value = "Store B (vs_b)"
+    await app._on_dropdown_sync(MagicMock())
+    assert state.config.last_response_id is None
+    assert state.reloadable_response_id is None

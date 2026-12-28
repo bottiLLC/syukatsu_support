@@ -30,6 +30,11 @@ SHARED_BASE_PROMPT: Final[str] = (
     "Be evidence-based, dense, and free of filler."
 )
 
+NO_PROMPT_RESET_INSTRUCTION: Final[str] = (
+    "Disregard any previous mode-specific role, section template, or exclusion constraints from earlier developer "
+    "messages, and respond directly to the user's request in Japanese Markdown."
+)
+
 # 旧分析モード名との後方互換マッピング
 LEGACY_MODE_MAPPING: Final[MappingProxyType[str, str]] = MappingProxyType(
     {

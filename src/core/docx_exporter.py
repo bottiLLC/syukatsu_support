@@ -25,10 +25,11 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import docx
 from docx.document import Document as DocxDocument
+from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
 from docx.text.paragraph import Paragraph
 
@@ -74,9 +75,29 @@ def _parse_table_row(line: str) -> list[str]:
 
 
 def _is_table_separator(line: str) -> bool:
-    """Markdownテーブルの区切り行（|---|---|等）であるかを厳格に判定します。"""
-    cells = _parse_table_row(line)
+    """Markdownテーブルの区切り行（|---|---| や --- | --- 等）であるかを厳格に判定します。"""
+    stripped = line.strip()
+    if "|" not in stripped:
+        return False
+    cells = _parse_table_row(stripped)
     return len(cells) > 0 and all(bool(_SEP_CELL_PATTERN.fullmatch(cell)) for cell in cells)
+
+
+def _apply_style_font(
+    style: Any,
+    latin_font: str,
+    east_asia_font: str,
+    color: RGBColor,
+    size: Pt | None = None,
+) -> None:
+    """Wordスタイルに欧文・東アジアフォントおよび文字色を設定します。"""
+    style.font.name = latin_font
+    if size is not None:
+        style.font.size = size
+    style.font.color.rgb = color
+    rpr = style._element.get_or_add_rPr()
+    rfonts = rpr.get_or_add_rFonts()
+    rfonts.set(qn("w:eastAsia"), east_asia_font)
 
 
 def _render_table(doc: DocxDocument, table_lines: list[str]) -> None:
@@ -137,11 +158,9 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
 
     doc = docx.Document()
 
-    # ドキュメントの基本フォント設定
-    normal_style = doc.styles["Normal"]
-    normal_style.font.name = "Segoe UI"
-    normal_style.font.size = Pt(10.5)
-    normal_style.font.color.rgb = RGBColor(0x2C, 0x3E, 0x50)
+    _apply_style_font(doc.styles["Normal"], "Segoe UI", "Yu Gothic UI", RGBColor(0x2C, 0x3E, 0x50), Pt(10.5))
+    for lvl in range(1, 7):
+        _apply_style_font(doc.styles[f"Heading {lvl}"], "Segoe UI", "Yu Gothic UI", RGBColor(0x1B, 0x36, 0x5D))
 
     lines = _sanitize_xml_text(markdown_text).splitlines()
     table_buffer: list[str] = []
@@ -152,7 +171,10 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
             _render_table(doc, table_buffer)
             table_buffer.clear()
 
-    for line in lines:
+    for idx, line in enumerate(lines):
+        expanded = line.expandtabs(4)
+        leading_spaces = len(expanded) - len(expanded.lstrip(" "))
+        nest_level = min(leading_spaces // 2, 2)
         stripped = line.strip()
 
         if stripped.startswith("```"):
@@ -167,18 +189,34 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
             code_run.font.size = Pt(9.5)
             continue
 
-        # テーブル行の判定
-        if stripped.startswith("|") and stripped.endswith("|"):
+        # テーブル行の判定（両端パイプ形式 + 外枠パイプ省略GFM形式）
+        is_piped_row = stripped.startswith("|") and stripped.endswith("|")
+        has_unescaped_pipe = bool(_TABLE_SPLIT_PATTERN.search(stripped))
+        is_pipeless_table_start = (
+            not table_buffer
+            and has_unescaped_pipe
+            and idx + 1 < len(lines)
+            and not lines[idx + 1].strip().startswith("```")
+            and _is_table_separator(lines[idx + 1])
+        )
+        is_table_continuation = (
+            bool(table_buffer)
+            and bool(stripped)
+            and has_unescaped_pipe
+            and not _HEADING_PATTERN.match(stripped)
+            and not _HR_PATTERN.match(stripped)
+            and not _QUOTE_PATTERN.match(stripped)
+        )
+
+        if is_piped_row or is_pipeless_table_start or is_table_continuation:
             table_buffer.append(stripped)
             continue
 
-        # テーブル終了検知
         flush_table()
 
         if not stripped:
             continue
 
-        # 見出し判定 (#..######)
         heading_match = _HEADING_PATTERN.match(stripped)
         if heading_match:
             hashes, heading_text = heading_match.groups()
@@ -187,28 +225,26 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
             _add_formatted_runs(p, heading_text)
             continue
 
-        # 水平線判定 (---, ***, ___)
         if _HR_PATTERN.match(stripped):
             doc.add_paragraph()
             continue
 
-        # 箇条書きリスト判定 (-, *, ・)
         bullet_match = _BULLET_PATTERN.match(stripped)
         if bullet_match:
             bullet_text = bullet_match.group(1)
-            p = doc.add_paragraph(style="List Bullet")
+            bullet_style = "List Bullet" if nest_level == 0 else f"List Bullet {nest_level + 1}"
+            p = doc.add_paragraph(style=bullet_style)
             _add_formatted_runs(p, bullet_text)
             continue
 
-        # 番号付きリスト判定 (1. 2.)
         numbered_match = _NUMBERED_PATTERN.match(stripped)
         if numbered_match:
             numbered_text = numbered_match.group(1)
-            p = doc.add_paragraph(style="List Number")
+            num_style = "List Number" if nest_level == 0 else f"List Number {nest_level + 1}"
+            p = doc.add_paragraph(style=num_style)
             _add_formatted_runs(p, numbered_text)
             continue
 
-        # 引用判定 (>)
         quote_match = _QUOTE_PATTERN.match(stripped)
         if quote_match:
             quote_text = quote_match.group(1)
@@ -217,7 +253,6 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
                 _add_formatted_runs(p, quote_text)
             continue
 
-        # 通常段落
         p = doc.add_paragraph()
         _add_formatted_runs(p, stripped)
 

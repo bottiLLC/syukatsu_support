@@ -436,7 +436,15 @@ class SyukatsuSupportApp:
             self.current_ai_message.value = self._render_ai_markdown(self.current_ai_text)
         elif tag == "ai_replace":
             target = self.current_ai_message or self.last_ai_message
-            if target is None:
+            if target is not None and target in self.chat_list.controls:
+                idx = self.chat_list.controls.index(target)
+                del self.chat_list.controls[idx + 1 :]
+            else:
+                while self.chat_list.controls and getattr(self.chat_list.controls[-1], "data", None) in {
+                    "error",
+                    "status",
+                }:
+                    self.chat_list.controls.pop()
                 ai_msg = ft.Markdown(
                     value="",
                     selectable=True,
@@ -454,10 +462,12 @@ class SyukatsuSupportApp:
                 ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True, data="status")
             )
         elif tag == "error":
-            self.chat_list.controls.append(ft.Text(text, color=ft.Colors.RED, selectable=True))
+            self.chat_list.controls.append(ft.Text(text, color=ft.Colors.RED, selectable=True, data="error"))
             self.current_ai_message = None
         elif tag == "info":
-            self.chat_list.controls.append(ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True))
+            self.chat_list.controls.append(
+                ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True, data="info")
+            )
             self.current_ai_message = None
 
         self.page.update()
@@ -524,8 +534,9 @@ class SyukatsuSupportApp:
         self.page.update()
 
     async def _on_dropdown_sync(self, _e: ft.Event[ft.Dropdown]) -> None:
-        """ドロップダウン変更時に設定を State へ同期・保存します。"""
+        """ドロップダウン変更時に設定を State へ同期・保存し、UI表示を更新します。"""
         await self._sync_to_state()
+        await self._sync_from_state()
 
     @staticmethod
     def _reasoning_options_for(model: str) -> list[str]:
@@ -585,7 +596,6 @@ class SyukatsuSupportApp:
             self.state.reset_conversation_chain()
             self.current_ai_message = None
             self.last_ai_message = None
-            self.input_field.value = ""
 
         await self._sync_to_state()
         await self._sync_from_state()
@@ -594,11 +604,14 @@ class SyukatsuSupportApp:
         """UIコンポーネントの入力値を State へ同期します。"""
         prev_model = self.state.config.model
         new_model = self.model_combo.value or AppConfigDefaults.DEFAULT_MODEL
-        if new_model != prev_model:
+        prev_vs_id = extract_vector_store_id(self.state.config.current_vector_store_id)
+        new_vs_id = extract_vector_store_id(self.vs_combo.value)
+
+        if new_model != prev_model or new_vs_id != prev_vs_id:
             self.state.reset_conversation_chain()
             self.current_ai_message = None
             self.last_ai_message = None
-            self.input_field.value = ""
+
         self.state.config.model = new_model
         raw_effort = self.reasoning_combo.value or AppConfigDefaults.DEFAULT_REASONING
         valid_efforts = self._reasoning_options_for(self.state.config.model)
@@ -634,7 +647,7 @@ class SyukatsuSupportApp:
         """レポートログ保存ダイアログを開き、Word (.docx) またはテキスト (.txt) として出力します。"""
         text_content = ""
         for control in self.chat_list.controls:
-            if getattr(control, "data", None) == "status":
+            if getattr(control, "data", None) in {"status", "error", "info"}:
                 continue
             if hasattr(control, "content") and hasattr(control.content, "value"):
                 text_content += str(control.content.value) + "\n\n"

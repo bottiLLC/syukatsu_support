@@ -364,7 +364,7 @@ async def test_rag_manager_refresh_noop_when_closed_and_secondary_cleanup_errors
 
 @pytest.mark.asyncio
 async def test_rag_usecase_list_files_in_store_fetches_metadata_and_tolerates_item_error() -> None:
-    """RAGUseCase.list_files_in_store がファイルメタデータを取得し個別エラーをスキップすることを検証します。"""
+    """RAGUseCase.list_files_in_store がファイルメタデータを並列取得し、欠損時にフォールバック行を返すことを検証します。"""
     from src.application.usecases.rag_usecase import RAGUseCase
 
     client = MagicMock()
@@ -382,9 +382,32 @@ async def test_rag_usecase_list_files_in_store_fetches_metadata_and_tolerates_it
     result = await RAGUseCase(client).list_files_in_store("vs_1")
     assert result == [
         {"id": "file_1", "filename": "a.pdf", "created_at": 100},
+        {"id": "file_2", "filename": "(削除済みまたは取得不可のファイル)", "created_at": 0},
         {"id": "file_3", "filename": "c.pdf", "created_at": 300},
     ]
     assert client.retrieve_file.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_rag_usecase_delete_file_tolerates_not_found_on_storage() -> None:
+    """delete_file_from_store_and_storage が物理ファイル削除時の NotFoundError を許容して正常完了することを検証します。"""
+    import httpx
+    from openai import NotFoundError
+
+    from src.application.usecases.rag_usecase import RAGUseCase
+
+    not_found = NotFoundError(
+        message="File not found",
+        response=httpx.Response(404, request=httpx.Request("DELETE", "https://api.openai.com/v1/files/file_1")),
+        body=None,
+    )
+    client = MagicMock()
+    client.delete_file_from_store = AsyncMock(return_value=None)
+    client.delete_file = AsyncMock(side_effect=not_found)
+
+    await RAGUseCase(client).delete_file_from_store_and_storage("vs_1", "file_1")
+    client.delete_file_from_store.assert_awaited_once_with(vector_store_id="vs_1", file_id="file_1")
+    client.delete_file.assert_awaited_once_with(file_id="file_1")
 
 
 @pytest.mark.asyncio

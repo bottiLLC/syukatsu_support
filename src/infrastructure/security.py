@@ -214,6 +214,8 @@ class ConfigManager:
             except (OSError, RuntimeError) as save_err:
                 log.warning("移行後の設定保存に失敗しました", error=str(save_err), path=str(CONFIG_FILE))
             if env_key:
+                migrated._persisted_api_key = decrypted_key
+                migrated._api_key_from_env = True
                 migrated.api_key = env_key
             return migrated
 
@@ -230,16 +232,22 @@ class ConfigManager:
         config_data["last_response_model"] = None
 
         try:
-            return UserConfig(**config_data)
+            loaded_cfg = UserConfig(**config_data)
         except ValidationError as e:
             log.error("設定のバリデーションに失敗しました", error=str(e))
             preserved_key = config_data.get("api_key")
             if isinstance(preserved_key, str) and preserved_key:
                 try:
-                    return UserConfig(api_key=preserved_key)
+                    loaded_cfg = UserConfig(api_key=preserved_key)
                 except ValidationError:
-                    return UserConfig()
-            return UserConfig()
+                    loaded_cfg = UserConfig()
+            else:
+                loaded_cfg = UserConfig()
+
+        if env_key:
+            loaded_cfg._persisted_api_key = decrypted_key
+            loaded_cfg._api_key_from_env = True
+        return loaded_cfg
 
     @staticmethod
     def save(config: UserConfig) -> None:
@@ -248,8 +256,9 @@ class ConfigManager:
         tmp_path: Path | None = None
         try:
             data = config.model_dump(exclude={"api_key"})
-            if config.api_key:
-                encrypted = SecurityManager.encrypt(config.api_key)
+            key_to_persist = config._persisted_api_key if config._api_key_from_env else config.api_key
+            if key_to_persist:
+                encrypted = SecurityManager.encrypt(key_to_persist)
                 if not encrypted:
                     raise RuntimeError("APIキーの暗号化に失敗しました")
                 data["encrypted_api_key"] = encrypted

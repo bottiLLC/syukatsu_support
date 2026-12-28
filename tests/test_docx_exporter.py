@@ -191,3 +191,39 @@ ___
     assert "---" not in all_texts
     assert "***" not in all_texts
     assert "___" not in all_texts
+
+
+def test_export_markdown_pipeless_gfm_table_nested_lists_and_heading_east_asia_font(tmp_path: Path) -> None:
+    """外枠パイプなしGFMテーブル、階層リスト（List Bullet 2 / List Number 2）、見出し東アジアフォントを検証します。"""
+    from docx.oxml.ns import qn
+
+    sample_md = """# 日本語見出し
+
+項目 | 数値
+--- | ---
+売上 | 100
+
+- 親項目
+  - 子項目
+1. 親番号
+  1. 子番号
+"""
+    output_file = tmp_path / "gfm_nested.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    doc = docx.Document(str(result_path))
+
+    assert len(doc.tables) == 1
+    assert doc.tables[0].cell(0, 0).text == "項目"
+    assert doc.tables[0].cell(0, 1).text == "数値"
+    assert doc.tables[0].cell(1, 0).text == "売上"
+    assert doc.tables[0].cell(1, 1).text == "100"
+
+    styles_by_text = {p.text: p.style.name for p in doc.paragraphs if p.text and p.style is not None}
+    assert styles_by_text["親項目"] == "List Bullet"
+    assert styles_by_text["子項目"] == "List Bullet 2"
+    assert styles_by_text["親番号"] == "List Number"
+    assert styles_by_text["子番号"] == "List Number 2"
+
+    h1_rpr = doc.styles["Heading 1"]._element.get_or_add_rPr()
+    h1_rfonts = h1_rpr.get_or_add_rFonts()
+    assert h1_rfonts.get(qn("w:eastAsia")) == "Yu Gothic UI"

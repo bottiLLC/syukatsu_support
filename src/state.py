@@ -17,7 +17,7 @@ from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.errors import mask_secrets, translate_api_error
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
-from src.core.prompts import MODE_NO_PROMPT, SHARED_BASE_PROMPT, PromptManager
+from src.core.prompts import MODE_NO_PROMPT, NO_PROMPT_RESET_INSTRUCTION, SHARED_BASE_PROMPT, PromptManager
 from src.core.utils import extract_vector_store_id
 from src.infrastructure.openai_client import OpenAIClient
 from src.infrastructure.security import ConfigManager
@@ -137,15 +137,30 @@ def build_input_messages(
             messages.append(InputMessage(role="user", content=[InputTextContent(type="input_text", text=user_input)]))
         return messages, sent_developer_prompt, attached_file_id
 
-    should_send_developer = bool(normalized_prompt) and normalized_prompt != last_sent_developer_prompt
-    if should_send_developer:
+    if normalized_prompt:
+        if normalized_prompt != last_sent_developer_prompt:
+            # Turn 1 が「システムプロンプトなし」(last_sent_developer_prompt is None) だった場合は SHARED_BASE_PROMPT を補完
+            dev_text = (
+                f"{SHARED_BASE_PROMPT}\n\n{normalized_prompt}"
+                if last_sent_developer_prompt is None
+                else normalized_prompt
+            )
+            messages.append(
+                InputMessage(
+                    role="developer",
+                    content=[InputTextContent(type="input_text", text=dev_text)],
+                )
+            )
+            sent_developer_prompt = normalized_prompt
+    elif last_sent_developer_prompt:
+        # 前ターンでモード別プロンプトが有効だった状態から「システムプロンプトなし」へ切り替えられた場合
         messages.append(
             InputMessage(
                 role="developer",
-                content=[InputTextContent(type="input_text", text=normalized_prompt)],
+                content=[InputTextContent(type="input_text", text=NO_PROMPT_RESET_INSTRUCTION)],
             )
         )
-        sent_developer_prompt = normalized_prompt
+        sent_developer_prompt = ""
 
     should_attach_file = bool(file_id) and file_id not in sent_file_ids
     user_contents: list[InputTextContent | InputFileContent] = []
@@ -285,11 +300,17 @@ class AppState:
             return
 
         prev_key = self.config.api_key
+        prev_from_env = self.config._api_key_from_env
+        prev_persisted = self.config._persisted_api_key
         self.config.api_key = cleaned_key
+        self.config._api_key_from_env = False
+        self.config._persisted_api_key = cleaned_key
         try:
             self.save_config()
         except (OSError, RuntimeError) as e:
             self.config.api_key = prev_key
+            self.config._api_key_from_env = prev_from_env
+            self.config._persisted_api_key = prev_persisted
             await self._notify_error(
                 "設定保存エラー",
                 f"APIキーの保存に失敗しました:\n{translate_api_error(e)}",
