@@ -558,10 +558,6 @@ class SyukatsuSupportApp:
                 self.reasoning_combo.options = [ft.dropdown.Option(o) for o in opts]
                 if self.reasoning_combo.value not in opts:
                     self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
-                if selected_model != prev_model:
-                    self.state.reset_conversation_chain()
-                    self.current_ai_message = None
-                    self.last_ai_message = None
 
                 async def _apply_confirm() -> None:
                     await self._sync_to_state()
@@ -592,10 +588,6 @@ class SyukatsuSupportApp:
         self.reasoning_combo.options = [ft.dropdown.Option(o) for o in opts]
         if self.reasoning_combo.value not in opts:
             self.reasoning_combo.value = AppConfigDefaults.DEFAULT_REASONING
-        if selected_model != prev_model:
-            self.state.reset_conversation_chain()
-            self.current_ai_message = None
-            self.last_ai_message = None
 
         await self._sync_to_state()
         await self._sync_from_state()
