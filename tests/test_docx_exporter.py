@@ -166,3 +166,28 @@ def test_export_markdown_sanitizes_noncharacters_and_lone_surrogates(tmp_path: P
     assert result_path.exists()
     doc = docx.Document(str(result_path))
     assert doc.paragraphs[0].text == "先頭中間末尾ok"
+
+
+def test_export_markdown_empty_quote_and_horizontal_rules(tmp_path: Path) -> None:
+    """空の引用行と水平線 (---, ***, ___) が記号文字列にならず適切に変換されることを検証します。"""
+    sample_md = """> 1行目
+>
+> 2行目
+
+---
+
+***
+
+___
+"""
+    output_file = tmp_path / "quote_hr.docx"
+    result_path = export_markdown_to_docx(sample_md, output_file)
+    doc = docx.Document(str(result_path))
+
+    quote_paras = [p for p in doc.paragraphs if p.style is not None and p.style.name == "Quote"]
+    assert [p.text for p in quote_paras] == ["1行目", "", "2行目"]
+
+    all_texts = [p.text for p in doc.paragraphs]
+    assert "---" not in all_texts
+    assert "***" not in all_texts
+    assert "___" not in all_texts

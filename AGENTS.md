@@ -22,7 +22,7 @@
 - **Mandatory Microsoft Store Badge**:
   - `README.md` **must always include** the following exact Microsoft Store badge snippet:
   ```html
-  <script type="module" src="[https://get.microsoft.com/badge/ms-store-badge.bundled.js](https://get.microsoft.com/badge/ms-store-badge.bundled.js)"></script>
+  <script type="module" src="https://get.microsoft.com/badge/ms-store-badge.bundled.js"></script>
   <ms-store-badge
   	productid="9p265rp8b0cd"
   	window-mode="full"

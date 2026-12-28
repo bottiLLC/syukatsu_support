@@ -209,3 +209,21 @@ def test_extract_markdown_content_surrogate_pairs_and_incomplete_unicode() -> No
     lone_out = extract_markdown_content(raw_lone)
     assert lone_out == "前後"
     lone_out.encode("utf-8")
+
+
+def test_extract_markdown_content_hides_incomplete_json_prefix() -> None:
+    """開始直後の未完 JSON プレフィックスで生断片を露出せず空文字を返すことを検証します。"""
+    assert extract_markdown_content("{") == ""
+    assert extract_markdown_content('{"markdown_') == ""
+    assert extract_markdown_content('  {"markdown_content": ') == ""
+    assert extract_markdown_content("通常のプレーンテキスト") == "通常のプレーンテキスト"
+
+
+def test_extract_vector_store_id() -> None:
+    """括弧入りストア名・生ID・空値から末尾の Vector Store ID が厳密に抽出されることを検証します。"""
+    from src.core.utils import extract_vector_store_id
+
+    assert extract_vector_store_id("Corp (2025) (vs_abc123)") == "vs_abc123"
+    assert extract_vector_store_id("vs_raw_001") == "vs_raw_001"
+    assert extract_vector_store_id("   ") is None
+    assert extract_vector_store_id(None) is None

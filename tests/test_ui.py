@@ -613,3 +613,190 @@ async def test_ui_preset_prevalidation_failure_preserves_last_ai_message_and_cle
     await app._clear_log()
     assert app.last_ai_message is None
     assert app.current_ai_message is None
+
+
+@pytest.mark.asyncio
+async def test_ui_init_schedules_refresh_vector_stores_only_when_api_key_saved() -> None:
+    """APIキー保存済み起動時に refresh_vector_stores がスケジュールされ、未設定時はされないことを検証します。"""
+    page_with_key = MagicMock(spec=ft.Page)
+    page_with_key.window = MagicMock()
+    page_with_key.overlay = []
+    state_with_key = AppState()
+    state_with_key.config.api_key = "sk-saved-key"
+    SyukatsuSupportApp(page_with_key, state_with_key)
+    scheduled_with_key = [c.args[0] for c in page_with_key.run_task.call_args_list]
+    assert state_with_key.refresh_vector_stores in scheduled_with_key
+
+    page_no_key = MagicMock(spec=ft.Page)
+    page_no_key.window = MagicMock()
+    page_no_key.overlay = []
+    state_no_key = AppState()
+    state_no_key.config.api_key = None
+    SyukatsuSupportApp(page_no_key, state_no_key)
+    scheduled_no_key = [c.args[0] for c in page_no_key.run_task.call_args_list]
+    assert state_no_key.refresh_vector_stores not in scheduled_no_key
+
+
+@pytest.mark.asyncio
+async def test_ui_advanced_submit_preserves_input_and_last_ai_message_on_prevalidation_failures(
+    tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """詳細モードの事前バリデーション失敗時に入力テキストと last_ai_message が保持され、送信確定時にクリアされることを検証します。"""
+    from src.models import AnalysisMethod
+
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.view_mode = ViewMode.ADVANCED
+    state.config.api_key = None
+    state.client = None
+    app = SyukatsuSupportApp(page, state)
+
+    await app._append_log('{"markdown_content": "# 既存レポート"}', "ai")
+    existing_ai = app.last_ai_message
+    assert existing_ai is not None
+
+    def run_task_inline(coro_fn: object, *args: object) -> None:
+        captured_tasks.append((coro_fn, args))
+
+    captured_tasks: list[tuple[object, tuple[object, ...]]] = []
+    page.run_task = run_task_inline
+
+    # (a) Missing API key
+    app.api_key_field.value = ""
+    app.input_field.value = "分析したい質問"
+    await app._start_generation()
+    assert len(captured_tasks) == 1
+    coro_fn, args = captured_tasks.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert app.input_field.value == "分析したい質問"
+    assert app.last_ai_message is existing_ai
+
+    # (b) Unregistered API key typed in field
+    app.api_key_field.value = "sk-unsaved-key"
+    app.input_field.value = "分析したい質問"
+    await app._start_generation()
+    assert len(captured_tasks) == 0
+    assert app.input_field.value == "分析したい質問"
+    assert app.last_ai_message is existing_ai
+
+    # (c) RAG Vector Store unselected
+    state.config.api_key = "sk-saved-key"
+    state.client = MagicMock()
+    app.api_key_field.value = "sk-saved-key"
+    app._last_synced_api_key = "sk-saved-key"
+    state.config.analysis_method = AnalysisMethod.RAG
+    state.config.use_file_search = True
+    app.use_file_search_cb.value = True
+    app.vs_combo.value = None
+    await app._start_generation()
+    coro_fn, args = captured_tasks.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert app.input_field.value == "分析したい質問"
+    assert app.last_ai_message is existing_ai
+
+    # (d) Missing PDF on disk
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    app.use_file_search_cb.value = False
+    state.config.active_pdf_path = str(tmp_path / "missing.pdf")  # type: ignore[operator]
+    await app._start_generation()
+    coro_fn, args = captured_tasks.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert app.input_field.value == "分析したい質問"
+    assert app.last_ai_message is existing_ai
+
+    # (e) PDF upload failure
+    pdf_file = tmp_path / "exists.pdf"  # type: ignore[operator]
+    pdf_file.write_bytes(b"%PDF-1.4 dummy")
+    state.config.active_pdf_path = str(pdf_file)
+    state.client.upload_file = AsyncMock(side_effect=RuntimeError("upload boom"))
+    await app._start_generation()
+    coro_fn, args = captured_tasks.pop()
+    await coro_fn(*args)  # type: ignore[operator]
+    assert app.input_field.value == "分析したい質問"
+    assert app.last_ai_message is existing_ai
+
+    # Valid submission clears input_field when "user" tag is emitted
+    await app._append_log("[USER] 分析したい質問", "user")
+    assert app.input_field.value == ""
+    assert app.last_ai_message is None
+
+
+@pytest.mark.asyncio
+async def test_ui_sync_from_state_preserves_unsaved_api_key_field() -> None:
+    """他操作による _sync_from_state() が未保存の api_key_field 入力を上書きしないことを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.api_key = "sk-old-saved"
+    app = SyukatsuSupportApp(page, state)
+
+    app.api_key_field.value = "sk-typing-unsaved"
+    await app._sync_from_state()
+    assert app.api_key_field.value == "sk-typing-unsaved"
+
+    state.config.api_key = "sk-new-saved"
+    await app._sync_from_state()
+    assert app.api_key_field.value == "sk-new-saved"
+
+
+@pytest.mark.asyncio
+async def test_ui_update_vs_combo_exact_trailing_id_match() -> None:
+    """_update_vs_combo が括弧入りストア名から末尾IDを抽出し完全一致で選択することを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.current_vector_store_id = "Corp (2025) (vs_1)"
+    app = SyukatsuSupportApp(page, state)
+
+    await app._update_vs_combo(["Other (vs_12)", "Corp (2025) (vs_1)"])
+    assert app.vs_combo.value == "Corp (2025) (vs_1)"
+
+    state.config.current_vector_store_id = "vs_1"
+    await app._update_vs_combo(["Other (vs_12)", "Only (vs_100)"])
+    assert app.vs_combo.value is None
+
+
+@pytest.mark.asyncio
+async def test_ui_on_save_log_excludes_status_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """_on_save_log が status タグの一時メッセージを保存本文から除外することを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    await app._append_log("[AI (gpt-6.2-sol) analyzing...]", "status")
+    await app._append_log('{"markdown_content": "# 最終レポート"}', "ai")
+
+    captured_content: list[str] = []
+
+    def fake_open_dialog(p: object, *, on_select_format: object) -> None:
+        captured_cb.append(on_select_format)
+
+    captured_cb: list[object] = []
+    monkeypatch.setattr("src.ui.app_view.open_save_format_dialog", fake_open_dialog)
+
+    fake_picker = MagicMock()
+    fake_picker.save_file = AsyncMock(return_value="C:/tmp/out.txt")
+    monkeypatch.setattr(ft, "FilePicker", lambda: fake_picker)
+    monkeypatch.setattr(
+        "src.ui.app_view.save_report_file",
+        lambda content, path, fmt: captured_content.append(content),
+    )
+
+    await app._on_save_log(MagicMock())
+    assert len(captured_cb) == 1
+    await captured_cb[0]("txt")  # type: ignore[operator]
+    assert len(captured_content) == 1
+    assert "analyzing..." not in captured_content[0]
+    assert "# 最終レポート" in captured_content[0]

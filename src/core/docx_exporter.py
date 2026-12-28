@@ -35,7 +35,8 @@ from docx.text.paragraph import Paragraph
 _HEADING_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(#{1,6})\s+(.+)$")
 _BULLET_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[-*・]\s+(.+)$")
 _NUMBERED_PATTERN: Final[re.Pattern[str]] = re.compile(r"^\d+[.)]\s+(.+)$")
-_QUOTE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^>\s*(.+)$")
+_QUOTE_PATTERN: Final[re.Pattern[str]] = re.compile(r"^>\s*(.*)$")
+_HR_PATTERN: Final[re.Pattern[str]] = re.compile(r"^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$")
 _BOLD_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(\*\*.*?\*\*)")
 _TABLE_SPLIT_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<!\\)\|")
 _SEP_CELL_PATTERN: Final[re.Pattern[str]] = re.compile(r"^:?-{1,}:?$")
@@ -186,6 +187,11 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
             _add_formatted_runs(p, heading_text)
             continue
 
+        # 水平線判定 (---, ***, ___)
+        if _HR_PATTERN.match(stripped):
+            doc.add_paragraph()
+            continue
+
         # 箇条書きリスト判定 (-, *, ・)
         bullet_match = _BULLET_PATTERN.match(stripped)
         if bullet_match:
@@ -207,7 +213,8 @@ def export_markdown_to_docx(markdown_text: str, output_path: str | Path) -> Path
         if quote_match:
             quote_text = quote_match.group(1)
             p = doc.add_paragraph(style="Quote")
-            _add_formatted_runs(p, quote_text)
+            if quote_text:
+                _add_formatted_runs(p, quote_text)
             continue
 
         # 通常段落

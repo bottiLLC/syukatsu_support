@@ -69,6 +69,73 @@ async def test_openai_client_no_retry_on_create_and_sdk_max_retries_zero() -> No
 
 
 @pytest.mark.asyncio
+async def test_list_vector_stores_paginates_async_iterator_with_limit_100(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """list_vector_stores が limit=100 で非同期イテレータを全件走査することを検証します。"""
+    from types import SimpleNamespace
+
+    items = [SimpleNamespace(id=f"vs_{i}", name=f"Store {i}") for i in range(25)]
+
+    class FakeAsyncPage:
+        def __aiter__(self) -> object:
+            self._idx = 0
+            return self
+
+        async def __anext__(self) -> SimpleNamespace:
+            if self._idx >= len(items):
+                raise StopAsyncIteration
+            val = items[self._idx]
+            self._idx += 1
+            return val
+
+    captured_limits: list[int] = []
+
+    async def fake_list(*, limit: int) -> FakeAsyncPage:
+        captured_limits.append(limit)
+        return FakeAsyncPage()
+
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk.vector_stores.list = fake_list
+
+    client = OpenAIClient("test-key")
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    result = await client.list_vector_stores()
+    assert captured_limits == [100]
+    assert len(result) == 25
+    assert result[0].id == "vs_0"
+    assert result[-1].id == "vs_24"
+
+
+@pytest.mark.asyncio
+async def test_retrieve_file_retries_transient_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """retrieve_file が一時的な RateLimitError をリトライして成功することを検証します。"""
+    from types import SimpleNamespace
+
+    expected = SimpleNamespace(id="file_ok", filename="doc.pdf", created_at=123)
+    mock_sdk = MagicMock()
+    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
+    mock_sdk.__aexit__ = AsyncMock(return_value=None)
+    mock_sdk.files.retrieve = AsyncMock(
+        side_effect=[
+            RateLimitError(message="Rate limit", response=MagicMock(), body=None),
+            expected,
+        ]
+    )
+
+    client = OpenAIClient("test-key")
+    monkeypatch.setattr(client, "_get_client", lambda: mock_sdk)
+
+    result = await client.retrieve_file("file_ok")
+    assert result.id == "file_ok"
+    assert result.filename == "doc.pdf"
+    assert mock_sdk.files.retrieve.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_stream_analysis_validation_error() -> None:
     """不正なリクエストペイロードに対して ValidationError が発生することを検証します。"""
     # Send a formally invalid payload model that causes ValidationError in pydantic

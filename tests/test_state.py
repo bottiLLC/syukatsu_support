@@ -943,3 +943,93 @@ async def test_update_api_key_blocked_while_processing() -> None:
     assert state.config.api_key == "sk-initial"
     assert len(errors) == 1
     assert errors[0][0] == "処理中です"
+
+
+@pytest.mark.asyncio
+async def test_reload_last_response_clears_reloadable_id_on_cancel_and_cancelled_status() -> None:
+    """in_progress 再開中の cancel_generation() および cancelled ステータス時に reloadable_response_id 等がクリアされることを検証します。"""
+    import asyncio
+
+    from src.models import RetrievedResponse, StreamCancelled
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.last_response_id = "resp_prev_valid"
+    state.reloadable_response_id = "resp_in_progress_1"
+    state.reloadable_response_model = "gpt-6.2-sol"
+    state._pending_developer_prompt = "pending dev"
+    state._pending_file_id = "file_pending"
+
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    mock_usecase = MagicMock()
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(response_id="resp_in_progress_1", status="in_progress")
+    )
+
+    async def resume_and_cancel(
+        response_id: str,
+        *,
+        starting_after: int | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncGenerator[StreamResult]:
+        yield StreamTextDelta(delta='{"markdown_content": "partial')
+        await state.cancel_generation()
+        yield StreamCancelled(reason="cancelled")
+
+    mock_usecase.resume_response_stream = resume_and_cancel
+    state.llm_usecase = mock_usecase
+
+    await state.reload_last_response()
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+    assert state._pending_developer_prompt is None
+    assert state._pending_file_id is None
+    assert state.config.last_response_id == "resp_prev_valid"
+    mock_client.cancel_response.assert_awaited_once_with("resp_in_progress_1")
+
+    # retrieved.status == "cancelled" also clears reloadable state
+    state.reloadable_response_id = "resp_cancelled_server"
+    state.reloadable_response_model = "gpt-6.2-sol"
+    state._pending_developer_prompt = "pending dev 2"
+    state._pending_file_id = "file_pending_2"
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(response_id="resp_cancelled_server", status="cancelled")
+    )
+
+    await state.reload_last_response()
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+    assert state._pending_developer_prompt is None
+    assert state._pending_file_id is None
+    assert state.config.last_response_id == "resp_prev_valid"
+
+
+@pytest.mark.asyncio
+async def test_handle_submit_extracts_trailing_vs_id_with_parentheses() -> None:
+    """RAGモードでストア名に括弧が含まれても末尾の Vector Store ID を正しく抽出することを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.ADVANCED
+    state.config.analysis_method = AnalysisMethod.RAG
+    state.config.use_file_search = True
+    state.config.current_vector_store_id = "Toyota (FY2025) (vs_toyota_99)"
+    state.client = MagicMock()
+
+    captured: list[ResponseRequestPayload] = []
+
+    async def fake_stream(payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        captured.append(payload)
+        yield StreamResponseCreated(response_id="resp_rag_1")
+        yield StreamUsage(input_tokens=1, output_tokens=1, total_tokens=2)
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = fake_stream
+    state.llm_usecase = mock_usecase
+
+    await state.handle_submit("質問", "dev", show_user_prompt=False)
+    assert len(captured) == 1
+    assert captured[0].tools is not None
+    assert captured[0].tools[0].vector_store_ids == ["vs_toyota_99"]

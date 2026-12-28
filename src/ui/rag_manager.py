@@ -306,8 +306,10 @@ class RAGManagerDialog:
             rows: list[ft.DataRow] = []
             found_current = False
             for store in stores:
-                name = getattr(store, "name", "(No Name)")
-                usage = f"{getattr(store, 'usage_bytes', 0):,}"
+                name = getattr(store, "name", None) or "(No Name)"
+                usage_bytes = int(getattr(store, "usage_bytes", 0) or 0)
+                usage = f"{usage_bytes:,}"
+                status = getattr(store, "status", None) or ""
                 files_count = int(getattr(getattr(store, "file_counts", None), "total", 0) or 0)
                 is_sel = str(store.id) == self.current_store_id
                 if is_sel:
@@ -319,7 +321,7 @@ class RAGManagerDialog:
                         cells=[
                             ft.DataCell(ft.Text(name)),
                             ft.DataCell(ft.Text(store.id)),
-                            ft.DataCell(ft.Text(getattr(store, "status", ""))),
+                            ft.DataCell(ft.Text(status)),
                             ft.DataCell(ft.Text(str(files_count))),
                             ft.DataCell(ft.Text(usage)),
                         ],

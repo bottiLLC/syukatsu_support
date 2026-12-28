@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 set "PROJ_ROOT=%~dp0"
 cd /d "%PROJ_ROOT%"
 
@@ -14,17 +14,17 @@ set "UV_PYTHON_PREFERENCE=only-system"
 :: 1. Auto-detect existing uv in standard locations
 where uv >nul 2>&1
 if %errorlevel% neq 0 (
-    if exist "%USERPROFILE%\.cargo\bin\uv.exe" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
-    if exist "%LOCALAPPDATA%\bin\uv.exe" set "PATH=%LOCALAPPDATA%\bin;%PATH%"
-    if exist "%USERPROFILE%\.local\bin\uv.exe" set "PATH=%USERPROFILE%\.local\bin;%PATH%"
-    if exist "%APPDATA%\Python\Scripts\uv.exe" set "PATH=%APPDATA%\Python\Scripts;%PATH%"
+    if exist "%USERPROFILE%\.cargo\bin\uv.exe" set "PATH=%USERPROFILE%\.cargo\bin;!PATH!"
+    if exist "%LOCALAPPDATA%\bin\uv.exe" set "PATH=%LOCALAPPDATA%\bin;!PATH!"
+    if exist "%USERPROFILE%\.local\bin\uv.exe" set "PATH=%USERPROFILE%\.local\bin;!PATH!"
+    if exist "%APPDATA%\Python\Scripts\uv.exe" set "PATH=%APPDATA%\Python\Scripts;!PATH!"
 )
 
 :: 2. Bootstrap 'uv' via Python pip if missing
 where uv >nul 2>&1
 if %errorlevel% neq 0 (
     where python >nul 2>&1
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 (
         echo [ERROR] Python is not installed or not in PATH.
         echo Please install Python and ensure it is added to your environment variables.
         echo.
@@ -34,14 +34,14 @@ if %errorlevel% neq 0 (
     echo [INFO] 'uv' package manager not found. Bootstrapping via pip...
     python -m pip install --upgrade pip >nul 2>&1
     python -m pip install uv
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 (
         echo [ERROR] Failed to install 'uv'.
         echo.
         pause
         exit /b 1
     )
     echo [INFO] 'uv' installed successfully.
-    for /f "delims=" %%i in ('python -c "import sysconfig, site; print(sysconfig.get_path(\"scripts\") + \";\" + site.getusersitepackages().replace(\"site-packages\", \"Scripts\"))"') do set "PATH=%%i;%PATH%"
+    for /f "delims=" %%i in ('python -c "import sysconfig, site; print(sysconfig.get_path(\"scripts\") + \";\" + site.getusersitepackages().replace(\"site-packages\", \"Scripts\"))"') do set "PATH=%%i;!PATH!"
 )
 
 set "UV_CMD=uv"
@@ -73,7 +73,7 @@ if not defined ENTRY_POINT if exist "%CD%\src\app.py" (
 :: Check 3: In parent directory (if run.bat was moved into a subfolder)
 if not defined ENTRY_POINT if exist "%PROJ_ROOT%..\app.py" (
     cd /d "%PROJ_ROOT%.."
-    set "PROJ_ROOT=%CD%\"
+    set "PROJ_ROOT=!CD!\"
     set "ENTRY_POINT=app.py"
 )
 
@@ -106,11 +106,11 @@ echo [INFO] Working directory: %PROJ_ROOT%
 if not exist ".venv" (
     echo [INFO] Creating virtual environment...
     %UV_CMD% venv --python python
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 (
         echo [ERROR] Failed to create virtual environment .venv.
         echo.
         pause
-        exit /b %errorlevel%
+        exit /b !errorlevel!
     )
     echo [INFO] Virtual environment created successfully.
 )
@@ -118,12 +118,12 @@ if not exist ".venv" (
 if exist "pyproject.toml" (
     echo [INFO] Syncing dependencies...
     %UV_CMD% sync
-    if %errorlevel% neq 0 (
+    if !errorlevel! neq 0 (
         echo [ERROR] Dependency sync [uv sync] failed.
         echo Please check your pyproject.toml configuration.
         echo.
         pause
-        exit /b %errorlevel%
+        exit /b !errorlevel!
     )
 )
 

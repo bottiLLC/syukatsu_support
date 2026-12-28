@@ -197,6 +197,12 @@ class ConfigManager:
                 except OSError as move_err:
                     log.warning("破損設定ファイルの退避に失敗しました", error=str(move_err), path=str(corrupt_path))
                 config_data = {}
+            except OSError as e:
+                log.warning(
+                    "一時的なI/Oエラーにより設定ファイルを読み込めませんでした（既存ファイルは上書きせず保持します）",
+                    error=str(e),
+                    path=str(CONFIG_FILE),
+                )
             except Exception as e:
                 log.error("設定ファイルの読み込みに失敗しました", error=str(e), path=str(CONFIG_FILE))
 

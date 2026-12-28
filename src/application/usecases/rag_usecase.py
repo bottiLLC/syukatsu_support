@@ -50,20 +50,19 @@ class RAGUseCase:
         file_details: list[dict[str, Any]] = []
 
         if vs_files:
-            async with self.client._get_client() as ac:
-                for vf in vs_files:
-                    try:
-                        f = await ac.files.retrieve(vf.id)
-                        file_details.append(
-                            {
-                                "id": f.id,
-                                "filename": f.filename,
-                                "created_at": f.created_at,
-                            }
-                        )
-                    except Exception as e:
-                        log.warning("ファイルのメタデータの取得に失敗しました", file_id=vf.id, error=str(e))
-                        continue
+            for vf in vs_files:
+                try:
+                    f = await self.client.retrieve_file(vf.id)
+                    file_details.append(
+                        {
+                            "id": f.id,
+                            "filename": f.filename,
+                            "created_at": f.created_at,
+                        }
+                    )
+                except Exception as e:
+                    log.warning("ファイルのメタデータの取得に失敗しました", file_id=vf.id, error=str(e))
+                    continue
         return file_details
 
     async def upload_and_index_file(self, file_path: str, store_id: str) -> None:

@@ -18,6 +18,7 @@ from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.errors import mask_secrets, translate_api_error
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
 from src.core.prompts import MODE_NO_PROMPT, SHARED_BASE_PROMPT, PromptManager
+from src.core.utils import extract_vector_store_id
 from src.infrastructure.openai_client import OpenAIClient
 from src.infrastructure.security import ConfigManager
 from src.models import (
@@ -526,11 +527,11 @@ class AppState:
 
         if use_rag:
             vs_val = self.config.current_vector_store_id
-            if not vs_val:
+            vs_id = extract_vector_store_id(vs_val)
+            if not vs_id:
                 await self._notify_error("RAGエラー", "Vector Storeが選択されていません。")
                 return
 
-            vs_id = vs_val.split("(")[-1].strip(")") if "(" in vs_val else vs_val
             tools = [FileSearchTool(type="file_search", vector_store_ids=[vs_id])]
 
         # 2. リクエスト入力の構築 (PDF直接添付またはテキスト、developerロール最適化)
@@ -618,12 +619,12 @@ class AppState:
                 self.status_message = "エラー発生"
                 return
 
+            if not self.llm_usecase:
+                return
+
             if show_user_prompt:
                 timestamp = datetime.now(UTC).astimezone().strftime("%H:%M")
                 await self._notify_text(f"\n[USER] {timestamp}\n{user_input}\n", "user")
-
-            if not self.llm_usecase:
-                return
 
             prev_last_id = self.config.last_response_id
             prev_last_model = self.config.last_response_model
@@ -744,8 +745,20 @@ class AppState:
             self._pending_file_id = None
             self._save_config_best_effort()
 
+        def _clear_reloadable_state() -> None:
+            self.reloadable_response_id = None
+            self.reloadable_response_model = None
+            self._pending_developer_prompt = None
+            self._pending_file_id = None
+
         try:
             retrieved = await self.llm_usecase.retrieve_response(response_id)
+            if self.cancel_event.is_set():
+                if self.client and self._cancelled_response_id != response_id:
+                    self._cancelled_response_id = response_id
+                    await self.client.cancel_response(response_id)
+                _clear_reloadable_state()
+                return
             model_for_cost = self.reloadable_response_model or self.config.last_response_model or self.config.model
 
             if retrieved.status == "completed":
@@ -762,6 +775,7 @@ class AppState:
                 self.status_message = "バックグラウンド生成の続きを受信中（追加課金なし）..."
                 await self._notify()
                 await self._notify_text("", "ai_replace")
+                stream_cancelled = False
                 stream = self.llm_usecase.resume_response_stream(
                     response_id,
                     starting_after=None,
@@ -782,6 +796,7 @@ class AppState:
                             "error",
                         )
                     elif isinstance(event, StreamCancelled):
+                        stream_cancelled = True
                         await self._notify_text(
                             "\n[キャンセル] サーバー側で生成がキャンセルされました。\n",
                             "error",
@@ -793,6 +808,17 @@ class AppState:
                         await self._notify()
                     elif isinstance(event, StreamError):
                         await self._notify_text(event.message, "error")
+                if self.cancel_event.is_set() or stream_cancelled:
+                    if self.cancel_event.is_set() and self.client and self._cancelled_response_id != response_id:
+                        self._cancelled_response_id = response_id
+                        await self.client.cancel_response(response_id)
+                    _clear_reloadable_state()
+            elif retrieved.status == "cancelled":
+                _clear_reloadable_state()
+                if retrieved.output_text:
+                    await self._notify_text(retrieved.output_text, "ai_replace")
+                detail = retrieved.error_message or retrieved.status
+                await self._notify_text(f"\n[再読み込み結果] ステータス: {detail}\n", "error")
             elif retrieved.status == "incomplete":
                 if retrieved.output_text:
                     await self._notify_text(retrieved.output_text, "ai_replace")

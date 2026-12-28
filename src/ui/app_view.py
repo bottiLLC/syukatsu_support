@@ -28,7 +28,12 @@ import flet as ft
 from src import APP_VERSION
 from src.core.errors import translate_api_error
 from src.core.prompts import MODE_FINANCIAL
-from src.core.utils import clean_citation_markers, extract_markdown_content, get_resource_path
+from src.core.utils import (
+    clean_citation_markers,
+    extract_markdown_content,
+    extract_vector_store_id,
+    get_resource_path,
+)
 from src.models import (
     HIGH_COST_MODELS,
     AnalysisMethod,
@@ -90,6 +95,7 @@ class SyukatsuSupportApp:
         self._is_picking_pdf: bool = False
         self._pending_submit: bool = False
         self._pending_reload: bool = False
+        self._last_synced_api_key: str = self.state.config.api_key or ""
 
         self.page.on_disconnect = self._on_disconnect
         if getattr(self.page, "window", None) is not None:
@@ -97,6 +103,8 @@ class SyukatsuSupportApp:
 
         self._build_ui()
         self.page.run_task(self._sync_from_state)
+        if self.state.config.api_key:
+            self.page.run_task(self.state.refresh_vector_stores)
 
     def _on_window_event(self, e: Any) -> None:
         """ウィンドウクローズ時に進行中の生成とバックグラウンドタスクを中断します。"""
@@ -304,7 +312,13 @@ class SyukatsuSupportApp:
             self.simple_api_label.value = "APIキー: 未設定 (要登録)"
             self.simple_api_label.color = ft.Colors.RED_800
 
-        self.api_key_field.value = self.state.config.api_key or ""
+        saved_api_key = self.state.config.api_key or ""
+        current_field_val = self.api_key_field.value or ""
+        if saved_api_key != self._last_synced_api_key:
+            self.api_key_field.value = saved_api_key
+            self._last_synced_api_key = saved_api_key
+        elif not current_field_val and saved_api_key:
+            self.api_key_field.value = saved_api_key
 
         pdf_path = self.state.config.active_pdf_path
         if pdf_path and Path(pdf_path).exists():
@@ -403,6 +417,7 @@ class SyukatsuSupportApp:
             )
             self.current_ai_message = None
             self.last_ai_message = None
+            self.input_field.value = ""
         elif tag == "ai":
             if not self.current_ai_message:
                 self.current_ai_text = text
@@ -435,7 +450,9 @@ class SyukatsuSupportApp:
             self.current_ai_text = text
             target.value = self._render_ai_markdown(self.current_ai_text)
         elif tag == "status":
-            self.chat_list.controls.append(ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True))
+            self.chat_list.controls.append(
+                ft.Text(text, size=11, color=ft.Colors.GREY_600, selectable=True, data="status")
+            )
         elif tag == "error":
             self.chat_list.controls.append(ft.Text(text, color=ft.Colors.RED, selectable=True))
             self.current_ai_message = None
@@ -492,15 +509,12 @@ class SyukatsuSupportApp:
         self.vs_combo.options = [ft.dropdown.Option(val) for val in values]
         current = self.state.config.current_vector_store_id
 
-        current_id: str | None = None
-        if current:
-            match = re.search(r"\((vs_[^)]+)\)", current)
-            current_id = match.group(1) if match else current
+        current_id = extract_vector_store_id(current)
 
         found = False
         if current_id:
             for val in values:
-                if current_id in val:
+                if extract_vector_store_id(val) == current_id:
                     self.vs_combo.value = val
                     found = True
                     break
@@ -571,6 +585,7 @@ class SyukatsuSupportApp:
             self.state.reset_conversation_chain()
             self.current_ai_message = None
             self.last_ai_message = None
+            self.input_field.value = ""
 
         await self._sync_to_state()
         await self._sync_from_state()
@@ -583,6 +598,7 @@ class SyukatsuSupportApp:
             self.state.reset_conversation_chain()
             self.current_ai_message = None
             self.last_ai_message = None
+            self.input_field.value = ""
         self.state.config.model = new_model
         raw_effort = self.reasoning_combo.value or AppConfigDefaults.DEFAULT_REASONING
         valid_efforts = self._reasoning_options_for(self.state.config.model)
@@ -598,6 +614,10 @@ class SyukatsuSupportApp:
     async def _on_register_key(self, _e: ft.Event[ft.Button]) -> None:
         """APIキー登録ボタンイベントを処理します。"""
         await self.state.update_api_key((self.api_key_field.value or "").strip())
+        if self.state.config.api_key:
+            self.api_key_field.value = self.state.config.api_key
+            self._last_synced_api_key = self.state.config.api_key
+            self.page.update()
 
     async def _on_prompt_mode_select(self, _e: ft.Event[ft.Dropdown]) -> None:
         """プロンプトモード選択イベントを処理します。"""
@@ -614,6 +634,8 @@ class SyukatsuSupportApp:
         """レポートログ保存ダイアログを開き、Word (.docx) またはテキスト (.txt) として出力します。"""
         text_content = ""
         for control in self.chat_list.controls:
+            if getattr(control, "data", None) == "status":
+                continue
             if hasattr(control, "content") and hasattr(control.content, "value"):
                 text_content += str(control.content.value) + "\n\n"
             elif hasattr(control, "value"):
@@ -650,15 +672,21 @@ class SyukatsuSupportApp:
 
         self._pending_submit = True
         try:
+            entered_key = (self.api_key_field.value or "").strip()
+            saved_key = (self.state.config.api_key or "").strip()
+            if entered_key and entered_key != saved_key:
+                await self._show_error(
+                    "APIキー未登録",
+                    "入力欄のAPIキーがまだ登録されていません。先に「登録」ボタンを押してから送信してください。",
+                )
+                self._pending_submit = False
+                return
+
             await self._sync_to_state()
             user_input = (self.input_field.value or "").strip()
             system_prompt = (self.sys_prompt_field.value or "").strip()
 
             if user_input:
-                self.input_field.value = ""
-                self.current_ai_message = None
-                self.last_ai_message = None
-                self.page.update()
 
                 async def _run_submit() -> None:
                     try:

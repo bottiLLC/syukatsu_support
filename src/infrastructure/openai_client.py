@@ -380,13 +380,15 @@ class OpenAIClient:
     # --- RAG: Vector Stores ---
 
     @resilient_api_call()
-    async def _list_vector_stores_raw(self, limit: int = 20) -> list[VectorStore]:
-        """リトライ対象となる Vector Store 一覧取得の実処理。"""
+    async def _list_vector_stores_raw(self, limit: int = 100) -> list[VectorStore]:
+        """リトライ対象となる Vector Store 一覧取得の実処理（全ページ走査）。"""
         async with self._get_client() as client:
             res = await client.vector_stores.list(limit=limit)
+            if hasattr(res, "__aiter__"):
+                return [item async for item in res]
             return list(res.data)
 
-    async def list_vector_stores(self, limit: int = 20) -> list[VectorStore]:
+    async def list_vector_stores(self, limit: int = 100) -> list[VectorStore]:
         """Vector Store の一覧を取得します（通信エラー等は呼び出し元へ伝播します）。"""
         try:
             return await self._list_vector_stores_raw(limit=limit)
@@ -429,6 +431,12 @@ class OpenAIClient:
             return bool(res.deleted)
 
     # --- RAG: Files ---
+
+    @resilient_api_call()
+    async def retrieve_file(self, file_id: str) -> FileObject:
+        """OpenAI Storage 上のファイルメタデータを取得します（非課金・冪等なGETのためリトライ許可）。"""
+        async with self._get_client() as client:
+            return await client.files.retrieve(file_id)
 
     async def upload_file(self, file_path: str, purpose: FilePurpose = "assistants") -> FileObject:
         """ローカルファイルをスレッドプール経由で読み込み、OpenAI Storage にアップロードします（非冪等・課金対象のため自動リトライ禁止）。"""

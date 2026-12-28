@@ -305,3 +305,35 @@ async def test_config_save_propagates_oserror_and_update_api_key_reports_error(
     assert state.config.api_key == "sk-proj-old-key-0000"
     assert state.config.last_response_id == "resp_keep_1"
     assert state._uploaded_file_cache == {("a.pdf", 1, 2): "file_keep_1"}
+
+
+def test_config_manager_load_preserves_file_on_transient_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """config.json 読み込み時の OSError で既存ファイルが上書き・退避されないことを検証します。"""
+    target_data = tmp_path / "data"
+    target_data.mkdir(parents=True, exist_ok=True)
+    config_file = target_data / "config.json"
+    original_content = '{"app_version": "0.0.1", "encrypted_api_key": "dummy"}'
+    config_file.write_text(original_content, encoding="utf-8")
+
+    monkeypatch.setattr("src.infrastructure.security.DATA_DIR", target_data)
+    monkeypatch.setattr("src.infrastructure.security.CONFIG_FILE", config_file)
+    monkeypatch.setattr("src.infrastructure.security.KEY_FILE", target_data / ".secret.key")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    real_open = Path.open
+
+    def fail_config_open(self: Path, *args: object, **kwargs: object) -> object:
+        if self == config_file:
+            raise PermissionError("temporary lock")
+        return real_open(self, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(Path, "open", fail_config_open)
+
+    loaded = ConfigManager.load()
+    monkeypatch.undo()
+    assert loaded.api_key is None
+    assert config_file.read_text(encoding="utf-8") == original_content
+    assert not config_file.with_suffix(".json.corrupt").exists()

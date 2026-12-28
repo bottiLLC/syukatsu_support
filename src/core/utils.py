@@ -97,6 +97,20 @@ def get_resource_path(relative_path: str | Path) -> Path:
     return (base_path / relative_path).resolve()
 
 
+_VS_TRAILING_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"\(([^()]+)\)$")
+
+
+def extract_vector_store_id(value: str | None) -> str | None:
+    """Vector Store 表示文字列（'Name (vs_...)'）または生IDから末尾のIDを厳密に抽出します。"""
+    if not value:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    match = _VS_TRAILING_ID_PATTERN.search(trimmed)
+    return match.group(1) if match else trimmed
+
+
 def clean_citation_markers(text: str | None) -> str | None:
     """LLMが内部的に出力した引用タグ（turn1file2, filecite 等）を正規表現で削除します。
 
@@ -196,5 +210,8 @@ def extract_markdown_content(raw_text: str | None) -> str:
 
         # JSON文字列エスケープシーケンスの単一パス・アンエスケープ
         return _LONE_SURROGATE_PATTERN.sub("", _unescape_json_string(content_part))
+
+    if trimmed.startswith("{"):
+        return ""
 
     return _LONE_SURROGATE_PATTERN.sub("", raw_text)

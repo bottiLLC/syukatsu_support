@@ -367,10 +367,11 @@ async def test_rag_usecase_list_files_in_store_fetches_metadata_and_tolerates_it
     """RAGUseCase.list_files_in_store がファイルメタデータを取得し個別エラーをスキップすることを検証します。"""
     from src.application.usecases.rag_usecase import RAGUseCase
 
-    mock_sdk = MagicMock()
-    mock_sdk.__aenter__ = AsyncMock(return_value=mock_sdk)
-    mock_sdk.__aexit__ = AsyncMock(return_value=None)
-    mock_sdk.files.retrieve = AsyncMock(
+    client = MagicMock()
+    client.list_files_in_store = AsyncMock(
+        return_value=[SimpleNamespace(id="file_1"), SimpleNamespace(id="file_2"), SimpleNamespace(id="file_3")]
+    )
+    client.retrieve_file = AsyncMock(
         side_effect=[
             SimpleNamespace(id="file_1", filename="a.pdf", created_at=100),
             RuntimeError("file_2 retrieve failed"),
@@ -378,17 +379,40 @@ async def test_rag_usecase_list_files_in_store_fetches_metadata_and_tolerates_it
         ]
     )
 
-    client = MagicMock()
-    client.list_files_in_store = AsyncMock(
-        return_value=[SimpleNamespace(id="file_1"), SimpleNamespace(id="file_2"), SimpleNamespace(id="file_3")]
-    )
-    client._get_client = MagicMock(return_value=mock_sdk)
-
     result = await RAGUseCase(client).list_files_in_store("vs_1")
     assert result == [
         {"id": "file_1", "filename": "a.pdf", "created_at": 100},
         {"id": "file_3", "filename": "c.pdf", "created_at": 300},
     ]
+    assert client.retrieve_file.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_rag_manager_refresh_stores_handles_none_attributes() -> None:
+    """name=None, usage_bytes=None, status=None の VectorStore でも例外なく描画されることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.overlay = []
+    store = SimpleNamespace(
+        id="vs_none",
+        name=None,
+        status=None,
+        usage_bytes=None,
+        file_counts=None,
+    )
+    rag_usecase = MagicMock()
+    rag_usecase.list_vector_stores = AsyncMock(return_value=[store])
+    rag_usecase.list_files_in_store = AsyncMock(return_value=[])
+
+    dialog = RAGManagerDialog(page, rag_usecase)
+    await dialog.open()
+
+    assert len(dialog.store_table.rows) == 1
+    cells = dialog.store_table.rows[0].cells
+    assert isinstance(cells[0].content, ft.Text) and cells[0].content.value == "(No Name)"
+    assert isinstance(cells[1].content, ft.Text) and cells[1].content.value == "vs_none"
+    assert isinstance(cells[2].content, ft.Text) and cells[2].content.value == ""
+    assert isinstance(cells[3].content, ft.Text) and cells[3].content.value == "0"
+    assert isinstance(cells[4].content, ft.Text) and cells[4].content.value == "0"
 
 
 @pytest.mark.asyncio
