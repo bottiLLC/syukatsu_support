@@ -1248,3 +1248,57 @@ async def test_app_state_init_does_not_schedule_refresh_vector_stores() -> None:
             await state.update_api_key("sk-init-test-2", silent=True)
         await asyncio.sleep(0)
         mock_refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_set_target_job_role_updates_config() -> None:
+    """set_target_job_role が config.target_job_role を更新してベストエフォート保存することを検証します。"""
+    from unittest.mock import patch
+
+    state = AppState()
+    with patch.object(state, "_save_config_best_effort") as mock_save:
+        await state.set_target_job_role("法人営業")
+    assert state.config.target_job_role == "法人営業"
+    mock_save.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_handle_preset_submit_applies_target_job_role_for_financial_mode(tmp_path: Path) -> None:
+    """財務分析のプリセット実行で志望職種がdeveloperプロンプトへ置換反映され、未入力時はプレースホルダが残ることを検証します。"""
+    from src.core.prompts import TARGET_JOB_ROLE_PLACEHOLDER
+
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%test")
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.active_pdf_path = str(pdf)
+    state._uploaded_file_cache[(str(pdf.resolve()), pdf.stat().st_mtime_ns, pdf.stat().st_size)] = "file_pdf_1"
+    state.client = MagicMock()
+
+    captured: list[ResponseRequestPayload] = []
+
+    async def fake_stream(payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        captured.append(payload)
+        yield StreamResponseCreated(response_id=f"resp_role_{len(captured)}")
+        yield StreamUsage(input_tokens=10, output_tokens=20, total_tokens=30)
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = fake_stream
+    state.llm_usecase = mock_usecase
+
+    state.config.target_job_role = "研究開発"
+    await state.handle_preset_submit("財務分析")
+    assert len(captured) == 1
+    assert isinstance(captured[0].input, list)
+    dev_text_with_role = "\n".join(str(msg.content) for msg in captured[0].input if msg.role == "developer")
+    assert "研究開発" in dev_text_with_role
+    assert TARGET_JOB_ROLE_PLACEHOLDER not in dev_text_with_role
+
+    state.config.target_job_role = ""
+    await state.handle_preset_submit("財務分析")
+    assert len(captured) == 2
+    assert isinstance(captured[1].input, list)
+    dev_text_blank = "\n".join(str(msg.content) for msg in captured[1].input if msg.role == "developer")
+    assert TARGET_JOB_ROLE_PLACEHOLDER in dev_text_blank

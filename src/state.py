@@ -18,7 +18,7 @@ from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.errors import mask_secrets, translate_api_error
 from src.core.message_builder import build_input_messages as build_input_messages
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
-from src.core.prompts import MODE_NO_PROMPT, PromptManager
+from src.core.prompts import MODE_NO_PROMPT, PromptManager, apply_target_job_role
 from src.core.utils import extract_vector_store_id
 from src.infrastructure.openai_client import OpenAIClient
 from src.infrastructure.security import ConfigManager
@@ -299,6 +299,11 @@ class AppState:
         self._save_config_best_effort()
         await self._notify()
 
+    async def set_target_job_role(self, role: str) -> None:
+        """シンプルモードの志望職種入力を更新・保存します。"""
+        self.config.target_job_role = role
+        self._save_config_best_effort()
+
     async def set_analysis_method(self, method: AnalysisMethod) -> None:
         """分析方式（直接分析またはRAG）を切り替えて設定を保存します。"""
         if method != self.config.analysis_method:
@@ -367,6 +372,7 @@ class AppState:
             if not sys_prompt:
                 await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
                 return
+            sys_prompt = apply_target_job_role(sys_prompt, self.config.target_job_role)
 
             if not self.config.api_key:
                 await self._notify_error(

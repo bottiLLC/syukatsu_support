@@ -123,6 +123,10 @@ class UserConfig(BaseModel):
         default=None,
         description="選択中の有価証券報告書 (PDF) のローカル絶対パス。",
     )
+    target_job_role: str = Field(
+        default="",
+        description="シンプルモードで指定する志望職種・関心領域（任意入力）。",
+    )
     analysis_method: AnalysisMethod = Field(
         default=AnalysisMethod.DIRECT,
         description="分析実行方式（直接分析またはRAG）。",

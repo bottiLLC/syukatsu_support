@@ -133,6 +133,7 @@ class SyukatsuSupportApp:
             on_pick_pdf=self._on_pick_pdf,
             on_clear_pdf=self._on_clear_pdf,
             on_preset_click=self._on_preset_click,
+            on_target_role_change=self._on_target_role_change,
         )
         self.simple_panel = simple.panel
         self.simple_api_icon = simple.api_icon
@@ -142,6 +143,7 @@ class SyukatsuSupportApp:
         self.simple_file_meta = simple.file_meta
         self.simple_clear_pdf_btn = simple.clear_pdf_btn
         self.simple_pick_pdf_btn = simple.pick_pdf_btn
+        self.simple_target_role_field = simple.target_role_field
         self.btn_preset_finance = simple.btn_preset_finance
         self.btn_preset_human_capital = simple.btn_preset_human_capital
         self.btn_preset_entry_sheet = simple.btn_preset_entry_sheet
@@ -273,10 +275,16 @@ class SyukatsuSupportApp:
             on_validation_error=self._show_error,
         )
 
+    async def _on_target_role_change(self, e: ft.Event[ft.TextField]) -> None:
+        """シンプルモードの志望職種入力変更を State へ同期します。"""
+        value = e.control.value if getattr(e, "control", None) is not None else self.simple_target_role_field.value
+        await self.state.set_target_job_role(value or "")
+
     async def _on_preset_click(self, mode_name: str) -> None:
         """シンプルモードのプリセットボタン押下イベントを処理します。"""
         if self.state.is_processing:
             return
+        await self.state.set_target_job_role(self.simple_target_role_field.value or "")
         await self.state.handle_preset_submit(mode_name)
 
     async def _on_analysis_method_change(self, _e: ft.Event[ft.RadioGroup]) -> None:
@@ -349,6 +357,10 @@ class SyukatsuSupportApp:
             self.adv_file_name.color = ft.Colors.GREY_700
             self.adv_clear_pdf_btn.visible = False
             self.pdf_badge_text.value = ""
+
+        self.simple_target_role_field.disabled = is_proc
+        if (self.simple_target_role_field.value or "") != self.state.config.target_job_role:
+            self.simple_target_role_field.value = self.state.config.target_job_role
 
         self.btn_preset_finance.disabled = is_proc
         self.btn_preset_human_capital.disabled = is_proc

@@ -25,7 +25,9 @@ from src.core.prompts import (
     MODE_GAKUCHIKA,
     MODE_HUMAN_CAPITAL,
     SHARED_BASE_PROMPT,
+    TARGET_JOB_ROLE_PLACEHOLDER,
     PromptManager,
+    apply_target_job_role,
 )
 from src.models import UserConfig
 
@@ -50,21 +52,32 @@ def test_prompts_keys_exist(required_key: str) -> None:
 @pytest.mark.parametrize(
     "mode, expected_keywords",
     [
-        (MODE_FINANCIAL, ["Business Model & Segments", "Cash Flow", "Capital Efficiency"]),
+        (
+            MODE_FINANCIAL,
+            [
+                "Business Model & Segment Reality",
+                "Financial Stability vs. Capital Efficiency",
+                "OPTIONAL CANDIDATE CONTEXT",
+                TARGET_JOB_ROLE_PLACEHOLDER,
+            ],
+        ),
         (MODE_HUMAN_CAPITAL, ["Holdings Trap", "Non-Disclosure = Red Flag", "Diversity & Inclusion"]),
         (MODE_GAKUCHIKA, ["Causal Leap", "Gritty Execution", "3 Probing Questions"]),
         (MODE_ENTRY_SHEET, ["Risk Inversion Strategy", "Strategic Vocabulary", "Executive Reverse Questions"]),
     ],
 )
 def test_prompts_content_integrity(mode: str, expected_keywords: list[str]) -> None:
-    """[コンテンツ] プロンプトが英語化・圧縮され、重要なドメインタームが含まれていることを検証します。"""
+    """[コンテンツ] プロンプト構成と必須ドメインタームが含まれていることを検証します。"""
     manager = PromptManager()
     prompt_text = manager.get_prompt(mode)
 
     assert isinstance(prompt_text, str), f"Prompt for {mode} must be a string"
     assert prompt_text.strip() != "", f"Prompt for {mode} is empty"
-    assert 100 < len(prompt_text) < 2500, f"Prompt for {mode} length out of compact bounds: {len(prompt_text)}"
-    assert not _CJK_PATTERN.search(prompt_text), f"Prompt for {mode} must be 100% English without CJK characters"
+    if mode == MODE_FINANCIAL:
+        assert 100 < len(prompt_text) < 10000, f"Prompt for {mode} length out of bounds: {len(prompt_text)}"
+    else:
+        assert 100 < len(prompt_text) < 2500, f"Prompt for {mode} length out of compact bounds: {len(prompt_text)}"
+        assert not _CJK_PATTERN.search(prompt_text), f"Prompt for {mode} must be 100% English without CJK characters"
 
     for keyword in expected_keywords:
         assert keyword in prompt_text, f"Prompt for {mode} is missing expected keyword: '{keyword}'"
@@ -152,3 +165,24 @@ def test_prompt_manager_all_candidates_corrupt_sets_load_error_and_empty_prompt(
     manager = PromptManager(filepath=str(bad_primary))
     assert manager.load_error is not None
     assert manager.get_prompt(MODE_FINANCIAL) == ""
+
+
+@pytest.mark.parametrize("blank_role", [None, "", "   \t\n  "])
+def test_apply_target_job_role_preserves_placeholder_when_empty(blank_role: str | None) -> None:
+    """未入力または空白のみの志望職種ではプレースホルダを保持することを検証します。"""
+    manager = PromptManager()
+    base = manager.get_prompt(MODE_FINANCIAL)
+    assert apply_target_job_role(base, blank_role) == base
+    assert TARGET_JOB_ROLE_PLACEHOLDER in apply_target_job_role(base, blank_role)
+
+
+def test_apply_target_job_role_replaces_and_normalizes_whitespace() -> None:
+    """志望職種が入力された場合に空白・改行を正規化して置換し、対象外プロンプトは不変であることを検証します。"""
+    manager = PromptManager()
+    financial = manager.get_prompt(MODE_FINANCIAL)
+    replaced = apply_target_job_role(financial, "  法人営業\n\t（DXソリューション）  ")
+    assert TARGET_JOB_ROLE_PLACEHOLDER not in replaced
+    assert "法人営業 （DXソリューション）" in replaced
+
+    human_capital = manager.get_prompt(MODE_HUMAN_CAPITAL)
+    assert apply_target_job_role(human_capital, "法人営業") == human_capital

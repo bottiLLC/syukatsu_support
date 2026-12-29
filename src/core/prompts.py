@@ -35,6 +35,17 @@ NO_PROMPT_RESET_INSTRUCTION: Final[str] = (
     "messages, and respond directly to the user's request in Japanese Markdown."
 )
 
+TARGET_JOB_ROLE_PLACEHOLDER: Final[str] = "[未記入の場合は「総合職（新卒）」前提で配属リスクと逆質問を設計してください]"
+
+
+def apply_target_job_role(prompt: str, target_job_role: str | None) -> str:
+    """プロンプト内の志望職種プレースホルダを入力値で置換します。未入力や対象外プロンプトはそのまま返します。"""
+    normalized_role = " ".join((target_job_role or "").split())
+    if not normalized_role or TARGET_JOB_ROLE_PLACEHOLDER not in prompt:
+        return prompt
+    return prompt.replace(TARGET_JOB_ROLE_PLACEHOLDER, normalized_role)
+
+
 # 旧分析モード名との後方互換マッピング
 LEGACY_MODE_MAPPING: Final[MappingProxyType[str, str]] = MappingProxyType(
     {

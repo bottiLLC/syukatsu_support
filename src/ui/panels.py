@@ -48,6 +48,7 @@ class SimplePanelWidgets:
     file_meta: ft.Text
     clear_pdf_btn: ft.TextButton
     pick_pdf_btn: ft.Button
+    target_role_field: ft.TextField
     btn_preset_finance: ft.FilledButton
     btn_preset_human_capital: ft.FilledButton
     btn_preset_entry_sheet: ft.FilledButton
@@ -175,8 +176,9 @@ def build_simple_panel(
     on_pick_pdf: Callable[[ft.Event[Any]], Awaitable[None]],
     on_clear_pdf: Callable[[ft.Event[Any]], Awaitable[None]],
     on_preset_click: Callable[[str], Awaitable[None]],
+    on_target_role_change: Callable[[ft.Event[ft.TextField]], Awaitable[None]] | None = None,
 ) -> SimplePanelWidgets:
-    """シンプルモード: 直感的な3ステップ動線パネルを構築します。"""
+    """シンプルモード: 直感的な4ステップ動線パネルを構築します。"""
     has_key = bool(state.config.api_key)
     api_icon = ft.Icon(
         ft.Icons.CHECK_CIRCLE if has_key else ft.Icons.WARNING,
@@ -308,12 +310,44 @@ def build_simple_panel(
         expand=True,
     )
 
+    target_role_field = ft.TextField(
+        value=state.config.target_job_role,
+        hint_text="例: 法人営業、研究開発、DX推進・ITエンジニア など",
+        dense=True,
+        text_size=13,
+        max_length=100,
+        on_change=on_target_role_change,
+    )
+
     step3_card = ft.Card(
         content=ft.Container(
             content=ft.Column(
                 [
                     ft.Text(
-                        "STEP 3: 分析する観点を選択（ワンクリックで実行）",
+                        "STEP 3: 志望職種",
+                        weight=ft.FontWeight.BOLD,
+                        color=ft.Colors.BLUE_900,
+                    ),
+                    ft.Text(
+                        "任意入力。未入力の場合は「総合職（新卒）」前提で分析します。",
+                        size=11,
+                        color=ft.Colors.GREY_600,
+                    ),
+                    target_role_field,
+                ],
+                spacing=6,
+            ),
+            padding=ft.Padding(12, 8, 12, 8),
+        ),
+        elevation=1,
+    )
+
+    step4_card = ft.Card(
+        content=ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text(
+                        "STEP 4: 分析する観点を選択（ワンクリックで実行）",
                         weight=ft.FontWeight.BOLD,
                         color=ft.Colors.BLUE_900,
                     ),
@@ -334,7 +368,7 @@ def build_simple_panel(
     )
 
     panel = ft.Column(
-        [step1_card, step2_card, step3_card],
+        [step1_card, step2_card, step3_card, step4_card],
         spacing=8,
         scroll=ft.ScrollMode.ADAPTIVE,
         expand=True,
@@ -348,6 +382,7 @@ def build_simple_panel(
         file_meta=file_meta,
         clear_pdf_btn=clear_pdf_btn,
         pick_pdf_btn=pick_pdf_btn,
+        target_role_field=target_role_field,
         btn_preset_finance=btn_preset_finance,
         btn_preset_human_capital=btn_preset_human_capital,
         btn_preset_entry_sheet=btn_preset_entry_sheet,

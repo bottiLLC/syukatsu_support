@@ -915,3 +915,54 @@ async def test_ui_on_mode_change_resets_ai_message_refs_and_chain() -> None:
     assert state.config.last_response_id is None
     assert app.current_ai_message is None
     assert app.last_ai_message is None
+
+
+@pytest.mark.asyncio
+async def test_ui_simple_panel_four_steps_and_target_role_sync() -> None:
+    """シンプルモードが4ステップ構成（STEP 3: 志望職種、STEP 4: 分析観点）で入力同期・無効化が連動することを検証します。"""
+    from unittest.mock import patch
+
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.target_job_role = ""
+    app = SyukatsuSupportApp(page, state)
+
+    assert len(app.simple_panel.controls) == 4
+    assert all(isinstance(c, ft.Card) for c in app.simple_panel.controls)
+
+    step3_card = app.simple_panel.controls[2]
+    assert isinstance(step3_card, ft.Card)
+    assert isinstance(step3_card.content, ft.Container)
+    step3_col = step3_card.content.content
+    assert isinstance(step3_col, ft.Column)
+    step3_title = step3_col.controls[0]
+    assert isinstance(step3_title, ft.Text)
+    assert step3_title.value == "STEP 3: 志望職種"
+    assert app.simple_target_role_field in step3_col.controls
+
+    step4_card = app.simple_panel.controls[3]
+    assert isinstance(step4_card, ft.Card)
+    assert isinstance(step4_card.content, ft.Container)
+    step4_col = step4_card.content.content
+    assert isinstance(step4_col, ft.Column)
+    step4_title = step4_col.controls[0]
+    assert isinstance(step4_title, ft.Text)
+    assert step4_title.value == "STEP 4: 分析する観点を選択（ワンクリックで実行）"
+
+    mock_event = MagicMock()
+    mock_event.control = MagicMock(value="法人営業")
+    with patch.object(state, "_save_config_best_effort"):
+        await app._on_target_role_change(mock_event)
+    assert state.config.target_job_role == "法人営業"
+
+    state.is_processing = True
+    await app._sync_from_state()
+    assert app.simple_target_role_field.disabled is True
+    assert app.simple_target_role_field.value == "法人営業"
+
+    state.is_processing = False
+    await app._sync_from_state()
+    assert app.simple_target_role_field.disabled is False
