@@ -19,7 +19,6 @@ log = structlog.get_logger()
 # --- Analysis Mode Constants ---
 MODE_FINANCIAL: Final[str] = "財務分析"
 MODE_HUMAN_CAPITAL: Final[str] = "人的資本分析"
-MODE_GAKUCHIKA: Final[str] = "ガクチカ添削"
 MODE_ENTRY_SHEET: Final[str] = "志望動機検討"
 MODE_NO_PROMPT: Final[str] = "システムプロンプトなし"
 

@@ -24,7 +24,6 @@ from src.core.prompts import (
     HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER,
     MODE_ENTRY_SHEET,
     MODE_FINANCIAL,
-    MODE_GAKUCHIKA,
     MODE_HUMAN_CAPITAL,
     SHARED_BASE_PROMPT,
     TARGET_JOB_ROLE_PLACEHOLDER,
@@ -44,11 +43,13 @@ def test_prompts_structure() -> None:
     assert len(prompts) > 0, "prompts cannot be empty (Ensure system_prompts.json exists in root)"
 
 
-@pytest.mark.parametrize("required_key", [MODE_FINANCIAL, MODE_HUMAN_CAPITAL, MODE_GAKUCHIKA, MODE_ENTRY_SHEET])
+@pytest.mark.parametrize("required_key", [MODE_FINANCIAL, MODE_HUMAN_CAPITAL, MODE_ENTRY_SHEET])
 def test_prompts_keys_exist(required_key: str) -> None:
     """[整合性] 必須の分析モードがキーとして存在することを検証します。"""
     manager = PromptManager()
     assert required_key in manager.prompts, f"Missing required key in JSON: {required_key}"
+    assert "ガクチカ添削" not in manager.prompts
+    assert "ガクチカ添削" not in manager.get_all_modes()
 
 
 @pytest.mark.parametrize(
@@ -72,7 +73,6 @@ def test_prompts_keys_exist(required_key: str) -> None:
                 HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER,
             ],
         ),
-        (MODE_GAKUCHIKA, ["Causal Leap", "Gritty Execution", "3 Probing Questions"]),
         (
             MODE_ENTRY_SHEET,
             [
@@ -91,11 +91,7 @@ def test_prompts_content_integrity(mode: str, expected_keywords: list[str]) -> N
 
     assert isinstance(prompt_text, str), f"Prompt for {mode} must be a string"
     assert prompt_text.strip() != "", f"Prompt for {mode} is empty"
-    if mode in (MODE_FINANCIAL, MODE_HUMAN_CAPITAL, MODE_ENTRY_SHEET):
-        assert 100 < len(prompt_text) < 12000, f"Prompt for {mode} length out of bounds: {len(prompt_text)}"
-    else:
-        assert 100 < len(prompt_text) < 2500, f"Prompt for {mode} length out of compact bounds: {len(prompt_text)}"
-        assert not _CJK_PATTERN.search(prompt_text), f"Prompt for {mode} must be 100% English without CJK characters"
+    assert 100 < len(prompt_text) < 12000, f"Prompt for {mode} length out of bounds: {len(prompt_text)}"
 
     for keyword in expected_keywords:
         assert keyword in prompt_text, f"Prompt for {mode} is missing expected keyword: '{keyword}'"
@@ -214,5 +210,5 @@ def test_apply_target_job_role_replaces_and_normalizes_whitespace() -> None:
     assert "法人営業 （DX）" in replaced_es
     assert ENTRY_SHEET_TARGET_ROLE_PLACEHOLDER in apply_target_job_role(entry_sheet, "")
 
-    gakuchika = manager.get_prompt(MODE_GAKUCHIKA)
-    assert apply_target_job_role(gakuchika, "法人営業") == gakuchika
+    plain_prompt = "Plain prompt without placeholder."
+    assert apply_target_job_role(plain_prompt, "法人営業") == plain_prompt

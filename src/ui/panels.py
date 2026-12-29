@@ -506,7 +506,7 @@ def build_advanced_panel(
         width=390,
         min_lines=8,
         max_lines=12,
-        value=state.get_system_prompt(state.config.system_prompt_mode),
+        value=state.get_system_prompt(valid_val or ""),
         text_size=12,
     )
     clear_btn = ft.Button("🧹 コンテキスト消去", on_click=on_clear_context)
