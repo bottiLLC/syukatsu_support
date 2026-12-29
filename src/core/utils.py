@@ -13,6 +13,11 @@ import sys
 from pathlib import Path
 from typing import Final
 
+from src.core.entry_sheet_report_schema import (
+    extract_partial_entry_sheet_report_markdown,
+    format_entry_sheet_report_markdown,
+    is_entry_sheet_report_dict,
+)
 from src.core.financial_report_schema import (
     extract_partial_financial_report_markdown,
     format_financial_report_markdown,
@@ -195,6 +200,8 @@ def extract_markdown_content(raw_text: str | None) -> str:
         if isinstance(data, dict):
             if "markdown_content" in data:
                 return _LONE_SURROGATE_PATTERN.sub("", str(data["markdown_content"]))
+            if is_entry_sheet_report_dict(data):
+                return _LONE_SURROGATE_PATTERN.sub("", format_entry_sheet_report_markdown(data))
             if is_human_capital_analysis_report_dict(data):
                 return _LONE_SURROGATE_PATTERN.sub("", format_human_capital_report_markdown(data))
             if is_financial_analysis_report_dict(data):
@@ -229,6 +236,9 @@ def extract_markdown_content(raw_text: str | None) -> str:
         return _LONE_SURROGATE_PATTERN.sub("", _unescape_json_string(content_part))
 
     if trimmed.startswith("{"):
+        partial_es_md = extract_partial_entry_sheet_report_markdown(raw_text, _unescape_json_string)
+        if partial_es_md is not None:
+            return _LONE_SURROGATE_PATTERN.sub("", partial_es_md)
         partial_hc_md = extract_partial_human_capital_report_markdown(raw_text, _unescape_json_string)
         if partial_hc_md is not None:
             return _LONE_SURROGATE_PATTERN.sub("", partial_hc_md)

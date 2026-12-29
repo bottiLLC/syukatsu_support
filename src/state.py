@@ -15,17 +15,20 @@ import structlog
 
 from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
+from src.core.entry_sheet_report_schema import build_entry_sheet_analysis_text_config
 from src.core.errors import mask_secrets, translate_api_error
 from src.core.financial_report_schema import build_financial_analysis_text_config
 from src.core.human_capital_report_schema import build_human_capital_analysis_text_config
 from src.core.message_builder import build_input_messages as build_input_messages
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
 from src.core.prompts import (
+    MODE_ENTRY_SHEET,
     MODE_FINANCIAL,
     MODE_HUMAN_CAPITAL,
     MODE_NO_PROMPT,
     PromptManager,
     apply_target_job_role,
+    build_simple_entry_sheet_prompt,
     build_simple_financial_prompt,
     build_simple_human_capital_prompt,
 )
@@ -386,6 +389,7 @@ class AppState:
             is_simple = self.config.view_mode == ViewMode.SIMPLE
             is_simple_financial = is_simple and mode_name == MODE_FINANCIAL
             is_simple_human_capital = is_simple and mode_name == MODE_HUMAN_CAPITAL
+            is_simple_entry_sheet = is_simple and mode_name == MODE_ENTRY_SHEET
             text_config_override: ResponseTextConfig | None = None
             if is_simple_financial:
                 sys_prompt = build_simple_financial_prompt(sys_prompt, self.config.target_job_role)
@@ -393,6 +397,9 @@ class AppState:
             elif is_simple_human_capital:
                 sys_prompt = build_simple_human_capital_prompt(sys_prompt, self.config.target_job_role)
                 text_config_override = build_human_capital_analysis_text_config()
+            elif is_simple_entry_sheet:
+                sys_prompt = build_simple_entry_sheet_prompt(sys_prompt, self.config.target_job_role)
+                text_config_override = build_entry_sheet_analysis_text_config()
             else:
                 sys_prompt = apply_target_job_role(sys_prompt, self.config.target_job_role)
 
