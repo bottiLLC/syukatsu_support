@@ -229,13 +229,17 @@ class SyukatsuSupportApp:
 
     async def _on_mode_change(self, _e: ft.Event[ft.SegmentedButton]) -> None:
         """AppBarのセグメントボタンによるモード切り替えを処理します。"""
+        if self.state.is_processing or self._pending_submit or self._pending_reload:
+            self.mode_segment.selected = [self.state.config.view_mode.value]
+            self.page.update()
+            return
         if not self.mode_segment.selected:
             return
         new_mode = next(iter(self.mode_segment.selected))
         target_mode = ViewMode(new_mode)
-        mode_changed = target_mode != self.state.config.view_mode
+        prev_mode = self.state.config.view_mode
         await self.state.set_view_mode(target_mode)
-        if mode_changed:
+        if self.state.config.view_mode != prev_mode:
             self.current_ai_message = None
             self.last_ai_message = None
 
@@ -305,6 +309,7 @@ class SyukatsuSupportApp:
         current_mode = self.state.config.view_mode
 
         self.mode_segment.selected = [current_mode.value]
+        self.mode_segment.disabled = is_proc
         if current_mode == ViewMode.SIMPLE:
             self.left_panel_container.content = self.simple_panel
             self.simple_actions_row.visible = True
@@ -369,10 +374,7 @@ class SyukatsuSupportApp:
         self.send_btn.disabled = is_proc
         self.stop_btn.disabled = not is_proc
         self.simple_stop_btn.disabled = not is_proc
-        has_resp_id = bool(
-            self.state.reloadable_response_id
-            or (self.state.config.last_response_id and self.state.config.last_response_id != "None")
-        )
+        has_resp_id = bool(self.state.reloadable_response_id)
         self.reload_btn.disabled = is_proc or not has_resp_id
         self.simple_reload_btn.disabled = is_proc or not has_resp_id
         self.input_field.disabled = is_proc

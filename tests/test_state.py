@@ -383,12 +383,14 @@ async def test_reload_last_response_completed_in_progress_incomplete_and_none() 
 
     # 1. IDなし
     state.config.last_response_id = None
+    state.reloadable_response_id = None
     await state.reload_last_response()
     assert len(infos) == 1
     assert infos[0][0] == "再読み込み不可"
 
     # 2. completed
     state.config.last_response_id = "resp_done"
+    state.reloadable_response_id = "resp_done"
     mock_usecase.retrieve_response = AsyncMock(
         return_value=RetrievedResponse(
             response_id="resp_done",
@@ -404,6 +406,7 @@ async def test_reload_last_response_completed_in_progress_incomplete_and_none() 
     # 3. in_progress -> resume stream
     logged.clear()
     state.config.last_response_id = "resp_prog"
+    state.reloadable_response_id = "resp_prog"
     mock_usecase.retrieve_response = AsyncMock(
         return_value=RetrievedResponse(response_id="resp_prog", status="in_progress")
     )
@@ -425,6 +428,7 @@ async def test_reload_last_response_completed_in_progress_incomplete_and_none() 
     # 4. incomplete
     logged.clear()
     state.config.last_response_id = "resp_inc"
+    state.reloadable_response_id = "resp_inc"
     mock_usecase.retrieve_response = AsyncMock(
         return_value=RetrievedResponse(
             response_id="resp_inc",
@@ -1404,3 +1408,162 @@ async def test_simple_financial_uses_structured_schema_while_other_modes_and_adv
     assert isinstance(captured[5].input, list)
     dev_adv_es = "\n".join(str(msg.content) for msg in captured[5].input if msg.role == "developer")
     assert "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)" not in dev_adv_es
+
+
+@pytest.mark.asyncio
+async def test_set_view_mode_blocked_while_processing_or_submitting_preset() -> None:
+    """is_processing / _submitting_preset 中の set_view_mode が状態変更・リセットを行わず通知のみ呼ぶことを検証します。"""
+    state = AppState()
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.last_response_id = "resp_keep"
+    state.reloadable_response_id = "resp_keep"
+
+    notified = 0
+
+    async def on_changed() -> None:
+        nonlocal notified
+        notified += 1
+
+    state.on_state_change = on_changed
+
+    state.is_processing = True
+    await state.set_view_mode(ViewMode.ADVANCED)
+    assert state.config.view_mode == ViewMode.SIMPLE
+    assert state.config.last_response_id == "resp_keep"
+    assert state.reloadable_response_id == "resp_keep"
+    assert notified == 1
+
+    state.is_processing = False
+    state._submitting_preset = True
+    await state.set_view_mode(ViewMode.ADVANCED)
+    assert state.config.view_mode == ViewMode.SIMPLE
+    assert state.config.last_response_id == "resp_keep"
+    assert state.reloadable_response_id == "resp_keep"
+    assert notified == 2
+
+
+@pytest.mark.asyncio
+async def test_multiturn_turn2_pre_created_error_clears_reloadable_and_preserves_turn1_chain() -> None:
+    """2ターン目が response.created 前に失敗した場合、1ターン目の会話チェーンを維持しつつ reloadable をクリアすることを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.ADVANCED
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.client = MagicMock()
+
+    infos: list[tuple[str, str]] = []
+
+    async def on_info(title: str, msg: str) -> None:
+        infos.append((title, msg))
+
+    state.on_info = on_info
+    mock_usecase = MagicMock()
+    mock_usecase.retrieve_response = AsyncMock()
+    state.llm_usecase = mock_usecase
+
+    async def turn1_stream(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_1")
+        yield StreamTextDelta(delta='{"markdown_content": "# Turn 1"}')
+        yield StreamUsage(input_tokens=100, output_tokens=50, total_tokens=150)
+
+    mock_usecase.execute_analysis_stream = turn1_stream
+    await state.handle_submit("1ターン目", "dev", show_user_prompt=False)
+    assert state.config.last_response_id == "resp_1"
+    assert state.reloadable_response_id == "resp_1"
+
+    async def turn2_pre_created_error(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamError(message="429 rate limit", is_terminal_failure=False)
+
+    mock_usecase.execute_analysis_stream = turn2_pre_created_error
+    await state.handle_submit("2ターン目", "dev", show_user_prompt=False)
+
+    assert state.config.last_response_id == "resp_1"
+    assert state.reloadable_response_id is None
+    assert state.reloadable_response_model is None
+
+    await state.reload_last_response()
+    mock_usecase.retrieve_response.assert_not_awaited()
+    assert any(title == "再読み込み不可" for title, _ in infos)
+
+
+@pytest.mark.asyncio
+async def test_multiturn_turn2_cancelled_or_terminal_failure_does_not_fallback_to_turn1() -> None:
+    """2ターン目が response.created 後にキャンセルまたは終端エラーとなった場合、1ターン目へフォールバックしないことを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.ADVANCED
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.config.last_response_id = "resp_1"
+    state.reloadable_response_id = "resp_1"
+    mock_client = MagicMock()
+    mock_client.cancel_response = AsyncMock(return_value="cancelled")
+    state.client = mock_client
+
+    mock_usecase = MagicMock()
+    mock_usecase.retrieve_response = AsyncMock()
+    state.llm_usecase = mock_usecase
+
+    # Subcase A: user cancel after response.created("resp_2")
+    async def turn2_cancel(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_2")
+        await state.cancel_generation()
+        yield StreamCancelled(reason="cancelled")
+
+    mock_usecase.execute_analysis_stream = turn2_cancel
+    await state.handle_submit("2ターン目キャンセル", "dev", show_user_prompt=False)
+    assert state.config.last_response_id == "resp_1"
+    assert state.reloadable_response_id is None
+    await state.reload_last_response()
+    mock_usecase.retrieve_response.assert_not_awaited()
+
+    # Subcase B: terminal StreamError after response.created("resp_2")
+    state.reloadable_response_id = "resp_1"
+
+    async def turn2_failed(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_2")
+        yield StreamError(message="failed", is_terminal_failure=True)
+
+    mock_usecase.execute_analysis_stream = turn2_failed
+    await state.handle_submit("2ターン目失敗", "dev", show_user_prompt=False)
+    assert state.config.last_response_id == "resp_1"
+    assert state.reloadable_response_id is None
+    await state.reload_last_response()
+    mock_usecase.retrieve_response.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_multiturn_turn2_disconnect_rolls_back_chain_and_reloads_turn2() -> None:
+    """2ターン目が response.created 後に通信切断した場合、チェーンは1ターン目へ戻り再読み込みは2ターン目を取得することを検証します。"""
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.view_mode = ViewMode.ADVANCED
+    state.config.analysis_method = AnalysisMethod.DIRECT
+    state.config.use_file_search = False
+    state.config.last_response_id = "resp_1"
+    state.reloadable_response_id = "resp_1"
+    state.client = MagicMock()
+
+    mock_usecase = MagicMock()
+    mock_usecase.retrieve_response = AsyncMock(
+        return_value=RetrievedResponse(
+            response_id="resp_2",
+            status="completed",
+            output_text='{"markdown_content": "# Turn 2 復元"}',
+        )
+    )
+    state.llm_usecase = mock_usecase
+
+    async def turn2_disconnect(_payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        yield StreamResponseCreated(response_id="resp_2")
+        yield StreamError(message="disconnected", is_terminal_failure=False)
+
+    mock_usecase.execute_analysis_stream = turn2_disconnect
+    await state.handle_submit("2ターン目切断", "dev", show_user_prompt=False)
+
+    assert state.config.last_response_id == "resp_1"
+    assert state.reloadable_response_id == "resp_2"
+
+    await state.reload_last_response()
+    mock_usecase.retrieve_response.assert_awaited_once_with("resp_2")

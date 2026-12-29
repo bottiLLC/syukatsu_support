@@ -595,7 +595,7 @@ def build_right_panel(
     )
     send_btn = ft.Button("送信 🚀", on_click=on_submit_button)
     stop_btn = ft.Button("停止 ⏹️", on_click=on_stop_generation, disabled=True)
-    has_resp_id = bool(state.config.last_response_id and state.config.last_response_id != "None")
+    has_resp_id = bool(state.reloadable_response_id)
     reload_btn = ft.Button(
         "再読み込み 🔄",
         tooltip="サーバー保存済みの直前回答を追加課金なしで再取得・再開します",

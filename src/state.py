@@ -262,6 +262,9 @@ class AppState:
 
     async def set_view_mode(self, mode: ViewMode) -> None:
         """UI表示モードを切り替えて設定を保存します。"""
+        if self.is_processing or self._submitting_preset:
+            await self._notify()
+            return
         if mode != self.config.view_mode:
             self.reset_conversation_chain()
         self.config.view_mode = mode
@@ -492,6 +495,8 @@ class AppState:
         self._pending_file_id = None
         self._active_response_id = None
         self._cancelled_response_id = None
+        self.reloadable_response_id = None
+        self.reloadable_response_model = None
         try:
             if pdf_path is not None and cache_key is not None and not file_id:
                 self.status_message = "有報PDFをアップロード中..."
@@ -658,9 +663,7 @@ class AppState:
             )
             return
 
-        response_id = self.reloadable_response_id or (
-            self.config.last_response_id if self.config.last_response_id != "None" else None
-        )
+        response_id = self.reloadable_response_id
         if not response_id:
             await self._notify_info("再読み込み不可", "再読み込み可能な前回のレスポンスIDがありません。")
             return

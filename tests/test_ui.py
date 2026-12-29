@@ -371,7 +371,7 @@ async def test_ui_reload_button_state_and_log_tags() -> None:
     await app._sync_from_state()
     assert app.reload_btn.disabled is True
 
-    state.config.last_response_id = "resp_reload_ok"
+    state.reloadable_response_id = "resp_reload_ok"
     state.is_processing = False
     await app._sync_from_state()
     assert app.reload_btn.disabled is False
@@ -418,7 +418,7 @@ async def test_ui_separate_right_panel_buttons_and_clear_disabled_during_process
     assert app.rag_btn.disabled is True
 
     state.is_processing = False
-    state.config.last_response_id = "resp_sync_1"
+    state.reloadable_response_id = "resp_sync_1"
     await app._sync_from_state()
     assert app.stop_btn.disabled is True
     assert app.simple_stop_btn.disabled is True
@@ -968,3 +968,59 @@ async def test_ui_simple_panel_four_steps_and_target_role_sync() -> None:
     state.is_processing = False
     await app._sync_from_state()
     assert app.simple_target_role_field.disabled is False
+
+
+@pytest.mark.asyncio
+async def test_ui_mode_segment_disabled_and_mode_change_guarded_during_processing() -> None:
+    """処理中・送信保留中は mode_segment が無効化され、_on_mode_change がメッセージ参照を保持することを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.view_mode = ViewMode.SIMPLE
+    app = SyukatsuSupportApp(page, state)
+
+    marker = ft.Markdown(value="partial")
+    app.current_ai_message = marker
+    app.last_ai_message = marker
+
+    state.is_processing = True
+    await app._sync_from_state()
+    assert app.mode_segment.disabled is True
+
+    app.mode_segment.selected = [ViewMode.ADVANCED.value]
+    await app._on_mode_change(MagicMock())
+    assert state.config.view_mode == ViewMode.SIMPLE
+    assert app.mode_segment.selected == [ViewMode.SIMPLE.value]
+    assert app.current_ai_message is marker
+    assert app.last_ai_message is marker
+
+    state.is_processing = False
+    app._pending_submit = True
+    app.mode_segment.selected = [ViewMode.ADVANCED.value]
+    await app._on_mode_change(MagicMock())
+    assert state.config.view_mode == ViewMode.SIMPLE
+    assert app.mode_segment.selected == [ViewMode.SIMPLE.value]
+    assert app.current_ai_message is marker
+    assert app.last_ai_message is marker
+
+
+@pytest.mark.asyncio
+async def test_ui_reload_button_disabled_when_only_last_response_id_is_set() -> None:
+    """last_response_id のみ存在し reloadable_response_id が None の場合、再読み込みボタンが無効であることを検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    state.config.last_response_id = "resp_1"
+    state.reloadable_response_id = None
+    app = SyukatsuSupportApp(page, state)
+
+    assert app.reload_btn.disabled is True
+    assert app.simple_reload_btn.disabled is True
+
+    await app._sync_from_state()
+    assert app.reload_btn.disabled is True
+    assert app.simple_reload_btn.disabled is True
