@@ -1310,7 +1310,11 @@ async def test_simple_financial_uses_structured_schema_while_other_modes_and_adv
 ) -> None:
     """シンプルモードの財務分析のみ専用JSON Schemaを使用し、他モードや詳細モードは既定スキーマを維持することを検証します。"""
     from src.core.financial_report_schema import FINANCIAL_ANALYSIS_SCHEMA_NAME
-    from src.core.prompts import SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM
+    from src.core.human_capital_report_schema import HUMAN_CAPITAL_SCHEMA_NAME
+    from src.core.prompts import (
+        SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM,
+        SIMPLE_HUMAN_CAPITAL_STRUCTURED_OUTPUT_ADDENDUM,
+    )
 
     pdf = tmp_path / "sample.pdf"
     pdf.write_bytes(b"%PDF-1.4\n%test")
@@ -1346,19 +1350,40 @@ async def test_simple_financial_uses_structured_schema_while_other_modes_and_adv
     assert "法人営業" in dev_simple_fin
     assert SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM.splitlines()[0] in dev_simple_fin
 
-    # 2. Simple mode + 人的資本分析 -> default markdown_response schema
+    # 2. Simple mode + 人的資本分析 -> human_capital_analysis_report schema + addendum + target role
     await state.handle_preset_submit("人的資本分析")
     assert len(captured) == 2
     assert captured[1].text is not None
-    assert captured[1].text.format.name == "markdown_response"
+    assert captured[1].text.format.name == HUMAN_CAPITAL_SCHEMA_NAME
+    assert captured[1].text.format.strict is True
+    assert isinstance(captured[1].input, list)
+    dev_simple_hc = "\n".join(str(msg.content) for msg in captured[1].input if msg.role == "developer")
+    assert "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)" in dev_simple_hc
+    assert "法人営業" in dev_simple_hc
+    assert SIMPLE_HUMAN_CAPITAL_STRUCTURED_OUTPUT_ADDENDUM.splitlines()[0] in dev_simple_hc
 
-    # 3. Advanced mode + 財務分析 prompt -> default markdown_response schema without simple addendum
-    state.config.view_mode = ViewMode.ADVANCED
-    await state.clear_context()
-    await state.handle_submit("分析して", state.get_system_prompt("財務分析"), show_user_prompt=False)
+    # 3. Simple mode + 志望動機検討 -> default markdown_response schema
+    await state.handle_preset_submit("志望動機検討")
     assert len(captured) == 3
     assert captured[2].text is not None
     assert captured[2].text.format.name == "markdown_response"
-    assert isinstance(captured[2].input, list)
-    dev_adv_fin = "\n".join(str(msg.content) for msg in captured[2].input if msg.role == "developer")
+
+    # 4. Advanced mode + 財務分析 / 人的資本分析 prompt -> default markdown_response schema without simple addendum
+    state.config.view_mode = ViewMode.ADVANCED
+    await state.clear_context()
+    await state.handle_submit("分析して", state.get_system_prompt("財務分析"), show_user_prompt=False)
+    assert len(captured) == 4
+    assert captured[3].text is not None
+    assert captured[3].text.format.name == "markdown_response"
+    assert isinstance(captured[3].input, list)
+    dev_adv_fin = "\n".join(str(msg.content) for msg in captured[3].input if msg.role == "developer")
     assert "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)" not in dev_adv_fin
+
+    await state.clear_context()
+    await state.handle_submit("分析して", state.get_system_prompt("人的資本分析"), show_user_prompt=False)
+    assert len(captured) == 5
+    assert captured[4].text is not None
+    assert captured[4].text.format.name == "markdown_response"
+    assert isinstance(captured[4].input, list)
+    dev_adv_hc = "\n".join(str(msg.content) for msg in captured[4].input if msg.role == "developer")
+    assert "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)" not in dev_adv_hc

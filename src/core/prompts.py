@@ -36,14 +36,25 @@ NO_PROMPT_RESET_INSTRUCTION: Final[str] = (
 )
 
 TARGET_JOB_ROLE_PLACEHOLDER: Final[str] = "[未記入の場合は「総合職（新卒）」前提で配属リスクと逆質問を設計してください]"
+HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER: Final[str] = (
+    "[未記入の場合は「新卒総合職（20代での市場価値向上と健全な労働環境の両立を重視）」前提で分析してください]"
+)
+TARGET_JOB_ROLE_PLACEHOLDERS: Final[tuple[str, ...]] = (
+    TARGET_JOB_ROLE_PLACEHOLDER,
+    HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER,
+)
 
 
 def apply_target_job_role(prompt: str, target_job_role: str | None) -> str:
     """プロンプト内の志望職種プレースホルダを入力値で置換します。未入力や対象外プロンプトはそのまま返します。"""
     normalized_role = " ".join((target_job_role or "").split())
-    if not normalized_role or TARGET_JOB_ROLE_PLACEHOLDER not in prompt:
+    if not normalized_role:
         return prompt
-    return prompt.replace(TARGET_JOB_ROLE_PLACEHOLDER, normalized_role)
+    updated = prompt
+    for placeholder in TARGET_JOB_ROLE_PLACEHOLDERS:
+        if placeholder in updated:
+            updated = updated.replace(placeholder, normalized_role)
+    return updated
 
 
 SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM: Final[str] = (
@@ -57,10 +68,28 @@ SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM: Final[str] = (
     "- Format `summary_table_markdown` fields as clean GitHub Flavored Markdown tables."
 )
 
+SIMPLE_HUMAN_CAPITAL_STRUCTURED_OUTPUT_ADDENDUM: Final[str] = (
+    "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)\n"
+    "Populate every field of the `human_capital_analysis_report` JSON schema strictly following the analytical rules "
+    "and dynamic length targets above.\n"
+    '- Set `report_type` to `"human_capital_analysis"`.\n'
+    "- Set `company_name` to the official submitting company name only (e.g., アマノ株式会社) and `fiscal_period` "
+    "to the period label only (e.g., 第100期, without date ranges).\n"
+    "- Do NOT repeat section headings (e.g., `## 1. ...`) or `💡 【表向きの魅力／公式アピール】` / "
+    "`⚠️ 【現場の実態／就活生の注意点】` labels inside field values; the application renders all fixed headings.\n"
+    "- Format `summary_table_markdown` fields as clean GitHub Flavored Markdown tables, explicitly marking undisclosed "
+    "metrics as `非開示` or `非開示（有報KPI対象外）`."
+)
+
 
 def build_simple_financial_prompt(base_prompt: str, target_job_role: str | None) -> str:
     """シンプルモードの財務分析用に志望職種注入と構造化出力指示を付与します。"""
     return f"{apply_target_job_role(base_prompt, target_job_role)}\n\n{SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM}"
+
+
+def build_simple_human_capital_prompt(base_prompt: str, target_job_role: str | None) -> str:
+    """シンプルモードの人的資本分析用に志望職種注入と構造化出力指示を付与します。"""
+    return f"{apply_target_job_role(base_prompt, target_job_role)}\n\n{SIMPLE_HUMAN_CAPITAL_STRUCTURED_OUTPUT_ADDENDUM}"
 
 
 # 旧分析モード名との後方互換マッピング

@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from src.core.prompts import (
+    HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER,
     MODE_ENTRY_SHEET,
     MODE_FINANCIAL,
     MODE_GAKUCHIKA,
@@ -61,7 +62,15 @@ def test_prompts_keys_exist(required_key: str) -> None:
                 TARGET_JOB_ROLE_PLACEHOLDER,
             ],
         ),
-        (MODE_HUMAN_CAPITAL, ["Holdings Trap", "Non-Disclosure = Red Flag", "Diversity & Inclusion"]),
+        (
+            MODE_HUMAN_CAPITAL,
+            [
+                "Holdings Trap",
+                "Strategic Non-Disclosure Lens",
+                "OPTIONAL CANDIDATE CONTEXT",
+                HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER,
+            ],
+        ),
         (MODE_GAKUCHIKA, ["Causal Leap", "Gritty Execution", "3 Probing Questions"]),
         (MODE_ENTRY_SHEET, ["Risk Inversion Strategy", "Strategic Vocabulary", "Executive Reverse Questions"]),
     ],
@@ -73,8 +82,8 @@ def test_prompts_content_integrity(mode: str, expected_keywords: list[str]) -> N
 
     assert isinstance(prompt_text, str), f"Prompt for {mode} must be a string"
     assert prompt_text.strip() != "", f"Prompt for {mode} is empty"
-    if mode == MODE_FINANCIAL:
-        assert 100 < len(prompt_text) < 10000, f"Prompt for {mode} length out of bounds: {len(prompt_text)}"
+    if mode in (MODE_FINANCIAL, MODE_HUMAN_CAPITAL):
+        assert 100 < len(prompt_text) < 12000, f"Prompt for {mode} length out of bounds: {len(prompt_text)}"
     else:
         assert 100 < len(prompt_text) < 2500, f"Prompt for {mode} length out of compact bounds: {len(prompt_text)}"
         assert not _CJK_PATTERN.search(prompt_text), f"Prompt for {mode} must be 100% English without CJK characters"
@@ -185,4 +194,10 @@ def test_apply_target_job_role_replaces_and_normalizes_whitespace() -> None:
     assert "法人営業 （DXソリューション）" in replaced
 
     human_capital = manager.get_prompt(MODE_HUMAN_CAPITAL)
-    assert apply_target_job_role(human_capital, "法人営業") == human_capital
+    replaced_hc = apply_target_job_role(human_capital, "  法人営業\n（SaaS） ")
+    assert HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER not in replaced_hc
+    assert "法人営業 （SaaS）" in replaced_hc
+    assert HUMAN_CAPITAL_TARGET_ROLE_PLACEHOLDER in apply_target_job_role(human_capital, "   ")
+
+    gakuchika = manager.get_prompt(MODE_GAKUCHIKA)
+    assert apply_target_job_role(gakuchika, "法人営業") == gakuchika

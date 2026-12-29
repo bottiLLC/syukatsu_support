@@ -488,10 +488,15 @@ class _PartialJsonParser:
         return {}
 
 
+def parse_partial_json_object(raw_text: str, unescape_fn: Callable[[str], str]) -> dict[str, Any]:
+    """不完全なJSONオブジェクト文字列から受信済みフィールドを辞書として安全に復元します。"""
+    return _PartialJsonParser(raw_text, unescape_fn).parse_root()
+
+
 def extract_partial_financial_report_markdown(raw_text: str, unescape_fn: Callable[[str], str]) -> str | None:
     """財務分析JSONストリーム断片を解析し、現時点までに受信したMarkdown文字列を返します。"""
     trimmed = raw_text.lstrip()
     if not trimmed.startswith("{") or '"company_name"' not in trimmed:
         return None
-    partial_data = _PartialJsonParser(trimmed, unescape_fn).parse_root()
+    partial_data = parse_partial_json_object(trimmed, unescape_fn)
     return format_financial_report_markdown(partial_data)

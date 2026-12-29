@@ -17,14 +17,17 @@ from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.errors import mask_secrets, translate_api_error
 from src.core.financial_report_schema import build_financial_analysis_text_config
+from src.core.human_capital_report_schema import build_human_capital_analysis_text_config
 from src.core.message_builder import build_input_messages as build_input_messages
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
 from src.core.prompts import (
     MODE_FINANCIAL,
+    MODE_HUMAN_CAPITAL,
     MODE_NO_PROMPT,
     PromptManager,
     apply_target_job_role,
     build_simple_financial_prompt,
+    build_simple_human_capital_prompt,
 )
 from src.core.utils import extract_vector_store_id
 from src.infrastructure.openai_client import OpenAIClient
@@ -380,9 +383,16 @@ class AppState:
             if not sys_prompt:
                 await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
                 return
-            is_simple_financial = self.config.view_mode == ViewMode.SIMPLE and mode_name == MODE_FINANCIAL
+            is_simple = self.config.view_mode == ViewMode.SIMPLE
+            is_simple_financial = is_simple and mode_name == MODE_FINANCIAL
+            is_simple_human_capital = is_simple and mode_name == MODE_HUMAN_CAPITAL
+            text_config_override: ResponseTextConfig | None = None
             if is_simple_financial:
                 sys_prompt = build_simple_financial_prompt(sys_prompt, self.config.target_job_role)
+                text_config_override = build_financial_analysis_text_config()
+            elif is_simple_human_capital:
+                sys_prompt = build_simple_human_capital_prompt(sys_prompt, self.config.target_job_role)
+                text_config_override = build_human_capital_analysis_text_config()
             else:
                 sys_prompt = apply_target_job_role(sys_prompt, self.config.target_job_role)
 
@@ -401,14 +411,14 @@ class AppState:
                 "and write the report in Japanese with exact page and section citations."
             )
             # シンプルモード初期値の適用（詳細モードの設定は上書きしない）
-            if self.config.view_mode == ViewMode.SIMPLE:
+            if is_simple:
                 await self.handle_submit(
                     user_query,
                     sys_prompt,
                     show_user_prompt=False,
                     model_override=AppConfigDefaults.DEFAULT_MODEL,
                     reasoning_effort_override=AppConfigDefaults.DEFAULT_REASONING,
-                    text_config_override=build_financial_analysis_text_config() if is_simple_financial else None,
+                    text_config_override=text_config_override,
                 )
             else:
                 await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
