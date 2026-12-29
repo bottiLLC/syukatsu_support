@@ -1,8 +1,8 @@
-# AI Handoff Specification — SYUKATSU Support (v2.6.0)
+# AI Handoff Specification — SYUKATSU Support (v2.6.1)
 
 ## 1. Purpose & Runtime
 - **Scope**: Windows/cross-platform desktop AI assistant analyzing corporate disclosure PDFs (e.g., 有価証券報告書) and OpenAI Vector Stores via the OpenAI Responses API (`/responses`), exporting Markdown reports to `.docx`/`.txt`.
-- **Version**: `2.6.0` (`pyproject.toml`, `src/__init__.py::APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.6.0.0` in `AppxManifest.xml`).
+- **Version**: `2.6.1` (`pyproject.toml`, `src/__init__.py::APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.6.1.0` in `AppxManifest.xml`).
 - **Stack**: Python `>=3.14`, `flet==1.1.4`, `flet-desktop==1.1.4`, `openai==2.15.0`, `pydantic>=2.0.0`, `pydantic-settings`, `python-dotenv`, `cryptography`, `tenacity`, `structlog>=25.5.0`, `python-docx>=1.2.0`.
 - **Dev/CI Tools**: `uv`, `pytest` (`--cov=src --cov-branch`), `pytest-asyncio`, `hypothesis`, `pytest-mock`, `respx`, `ruff`, `mypy` (`strict = true`), `pytest-cov`, `pyinstaller>=6.19.0`, `vulture>=2.16`.
 - **Entrypoints**: `app.py` (GUI launcher & `--smoke-test [--smoke-test-report <path>]`), `src/app.py::main(page: ft.Page)`, `build.py` (PyInstaller `--onedir` + DPI manifest + PE checksum), `package_msix.py` (MSIX staging/validation/MakeAppx), `installer.iss` (Inno Setup 6).
@@ -57,7 +57,7 @@ flowchart TD
 | File / Module | Responsibility | Inputs (Args / State) | Outputs / Return | Side Effects (DB / File / Session / Network) |
 | :--- | :--- | :--- | :--- | :--- |
 | `app.py` | Root entry point, `sys.path` setup, smoke test runner | `sys.argv` (`--smoke-test`, `--smoke-test-report`) | Exit code / JSON report | Launches Flet app or writes smoke report |
-| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.6.0"` | None |
+| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.6.1"` | None |
 | `src/app.py` | Flet `main(page)` init & top-level error boundary | `ft.Page` | `None` | Calls `setup_logging()`, builds `SyukatsuSupportApp` |
 | `src/models.py` | Pydantic v2 config (`app_version`, `target_job_role`, `validate_model_and_reasoning`), payload (`max_output_tokens >= 16`), stream event schemas (`StreamCancelled`, `StreamIncomplete.usage`, `StreamUsage >= 0`) | Raw dicts / model IDs / reasoning effort | Validated immutable/typed models | None |
 | `src/state.py` | Reactive orchestrator (`AppState`), strict `reloadable_response_id` / `reloadable_response_model` (cleared at `handle_submit()` start; no fallback to `last_response_id`), `set_view_mode()` guard during `is_processing`/`_submitting_preset`, race-safe `cancel_generation()`, `set_target_job_role()`, Simple-mode direct & structured-output isolation, `reset_conversation_chain()`, `shutdown()` | User actions, `UserConfig`, callbacks | Stream updates via `_notify` | Reads/saves config, invokes OpenAI via usecases |
@@ -80,8 +80,8 @@ flowchart TD
 | `src/core/docx_exporter.py` | Atomic Markdown (H1–H6, escaped `\|`, table separator, bold runs, XML 1.0 sanitization) to `.docx` | `markdown_text`, `output_path` | Writes DOCX file | Local atomic file write |
 | `src/styles.py` | Immutable `UI_COLORS` mapping | None | `MappingProxyType[str, str]` | None |
 | `src/rag_ui.py` | Compatibility facade re-exporting `RAGManagerDialog`, `show_rag_manager` | None | Exported UI symbols | None |
-| `src/ui/app_view.py` | Main Flet view (`SyukatsuSupportApp`), `mode_segment` lock & `_on_mode_change()` guard (`is_processing`/`_pending_submit`/`_pending_reload`), reload button strictly bound to `reloadable_response_id`, `target_role_field` sync, window close/disconnect `shutdown()`, reload/stop/save wiring | `ft.Page`, user events | Renders UI, dispatches to `AppState` | UI state, file pickers, async tasks |
-| `src/ui/panels.py` | AppBar, Simple/Advanced/Right panel builders (initial reload button strictly bound to `state.reloadable_response_id`) & widget containers (`SimplePanelWidgets`, `AdvancedPanelWidgets`, `RightPanelWidgets`) | `AppState`, callbacks | Widget dataclasses | UI construction |
+| `src/ui/app_view.py` | Main Flet view (`SyukatsuSupportApp`), `1160×700` initial window (`min_width=960`, `min_height=640`), `mode_segment` lock & `_on_mode_change()` guard (`is_processing`/`_pending_submit`/`_pending_reload`), reload button strictly bound to `reloadable_response_id`, `target_role_field` sync, window close/disconnect `shutdown()`, reload/stop/save wiring | `ft.Page`, user events | Renders UI, dispatches to `AppState` | UI state, file pickers, async tasks |
+| `src/ui/panels.py` | AppBar, compact STEP 1–4 `STRETCH` Simple panel, Advanced panel, and Right panel (`simple_actions_row`: `[simple_stop_btn, simple_reload_btn, simple_save_btn]`, `wrap=True`, `END`, helper text removed; initial reload button strictly bound to `state.reloadable_response_id`) & widget containers (`SimplePanelWidgets`, `AdvancedPanelWidgets`, `RightPanelWidgets`) | `AppState`, callbacks | Widget dataclasses | UI construction |
 | `src/ui/dialogs.py` | Modal dialogs (`open_info_or_error_dialog`, `open_api_key_dialog`, `open_clear_context_dialog`, `open_high_cost_model_dialog`, `open_save_format_dialog`, `open_about_dialog`) | `ft.Page`, callbacks | Displays `ft.AlertDialog` | UI state |
 | `src/ui/rag_manager.py` | `RAGManagerDialog` with task tracking/cancellation, sub-dialog overlay cleanup, masked `translate_api_error` status | `ft.Page`, `RAGUseCase` | Displays dialog | Network via `RAGUseCase`, file picker |
 | `src/ui/report_saver.py` | Filename formatting & atomic `.docx`/`.txt`/error log saving (auto-creates parent dirs) | Content, `Path`, `fmt` | Writes file | Local atomic file write |
@@ -115,7 +115,7 @@ flowchart TD
   - `PRICING_TABLE`: immutable `MappingProxyType[str, ModelPricing]` covering `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, and legacy entries (`gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.4-pro`, `gpt-5.4`).
 
 ## 5. Design Invariants & Failure Boundaries
-- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.6.0"`), `src/__init__.py::APP_VERSION`, `installer.iss` (`MyAppVersion`), and `AppxManifest.xml` (`2.6.0.0`) MUST stay aligned. `build.py::parse_windows_version()` enforces strict 4-part uint16 format; `tests/test_packaging.py` enforces parity.
+- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.6.1"`), `src/__init__.py::APP_VERSION`, `installer.iss` (`MyAppVersion`), and `AppxManifest.xml` (`2.6.1.0`) MUST stay aligned. `build.py::parse_windows_version()` enforces strict 4-part uint16 format; `tests/test_packaging.py` enforces parity.
 - **Model / Reasoning Interlock**: `UserConfig.validate_model_and_reasoning`, `ResponseRequestPayload.validate_model_and_reasoning`, and `supports_reasoning_none(model)` enforce that `reasoning.effort == "none"` is allowed only on `gpt-6.1-terra` and `gpt-6-luna`.
 - **Developer Role Invariant**: `InputMessage.validate_developer_content` forbids `InputFileContent` in `developer` messages.
 - **Simple-Mode Strict Structured Outputs & Partial Streaming Parser**: All 3 preset modes dispatch via `STRUCTURED_REPORT_SPECS` using strict JSON Schema (`ResponseFormatJsonSchema.strict = True`). Streaming fragments are rendered incrementally to deterministic Markdown via `_PartialJsonParser` / `parse_partial_json_object` in `src/core/structured_report_base.py`.

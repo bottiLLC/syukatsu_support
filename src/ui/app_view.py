@@ -72,8 +72,8 @@ class SyukatsuSupportApp:
         self.page.title = f"SYUKATSU Support - 合同会社ぼっち (v{APP_VERSION})"
         self.page.padding = ft.Padding(12, 8, 12, 8)
         self.page.theme_mode = ft.ThemeMode.LIGHT
-        self.page.window.width = 1200
-        self.page.window.height = 760
+        self.page.window.width = 1160
+        self.page.window.height = 700
         self.page.window.min_width = 960
         self.page.window.min_height = 640
         icon_path = get_resource_path("assets/app.ico")
@@ -355,7 +355,7 @@ class SyukatsuSupportApp:
         else:
             self.simple_file_name.value = "有価証券報告書 (PDF) が未選択です"
             self.simple_file_name.color = ft.Colors.GREY_800
-            self.simple_file_meta.value = "※下のボタンを押してPDFファイルを選択してください"
+            self.simple_file_meta.value = "※ボタンからEDINETの有報PDFを選択してください"
             self.simple_clear_pdf_btn.visible = False
 
             self.adv_file_name.value = "有報PDF: 未選択"

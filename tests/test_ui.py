@@ -1024,3 +1024,41 @@ async def test_ui_reload_button_disabled_when_only_last_response_id_is_set() -> 
     await app._sync_from_state()
     assert app.reload_btn.disabled is True
     assert app.simple_reload_btn.disabled is True
+
+
+@pytest.mark.asyncio
+async def test_ui_simple_actions_row_and_store_window_bounds() -> None:
+    """シンプルモード下部の補足文言削除・折り返し設定・Store向けウィンドウ寸法およびSTEP4配置を検証します。"""
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+
+    state = AppState()
+    app = SyukatsuSupportApp(page, state)
+
+    assert app.simple_actions_row.controls == [
+        app.simple_stop_btn,
+        app.simple_reload_btn,
+        app.simple_save_btn,
+    ]
+    assert app.simple_actions_row.wrap is True
+    assert app.simple_actions_row.alignment == ft.MainAxisAlignment.END
+
+    assert app.page.window.min_width is not None
+    assert app.page.window.min_height is not None
+    assert app.page.window.width is not None
+    assert app.page.window.height is not None
+    assert app.page.window.min_width <= 1024
+    assert app.page.window.min_height <= 680
+    assert app.page.window.width <= 1280
+    assert app.page.window.height <= 720
+
+    assert app.simple_panel.horizontal_alignment == ft.CrossAxisAlignment.STRETCH
+    step4_card = app.simple_panel.controls[3]
+    assert isinstance(step4_card, ft.Card)
+    assert isinstance(step4_card.content, ft.Container)
+    step4_col = step4_card.content.content
+    assert isinstance(step4_col, ft.Column)
+    assert app.btn_preset_finance in step4_col.controls
+    assert app.btn_preset_human_capital in step4_col.controls
+    assert app.btn_preset_entry_sheet in step4_col.controls

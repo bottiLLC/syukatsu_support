@@ -23,7 +23,7 @@ OpenAI Responses API を活用し、有価証券報告書等の企業開示資�
 
 ### 概要
 
-**SYUKATSU Support (v2.6.0)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。直感的な 4 ステップ動線（API キー・PDF・任意の志望職種入力・ワンクリック実行）の**かんたんモード**と、モデル・推論強度・システムプロンプト・分析方式（直接 PDF 分析 / RAG）を細かく制御できる**詳細モード**を備えています。
+**SYUKATSU Support (v2.6.1)** は、有価証券報告書等の開示資料や企業ドキュメントを **OpenAI Responses API**（`/responses`）で分析し、財務・人的資本・志望動機戦略レポートを生成する **Flet** 製デスクトップアプリケーションです。直感的な 4 ステップ動線（API キー・PDF・任意の志望職種入力・ワンクリック実行）の**かんたんモード**と、モデル・推論強度・システムプロンプト・分析方式（直接 PDF 分析 / RAG）を細かく制御できる**詳細モード**を備えています。
 
 #### 主な機能
 - **かんたんモードと構造化定型3大分析**: `財務分析`・`人的資本分析`・`志望動機検討` のワンクリック実行に対応。strict JSON Schema Structured Outputs から定型 Markdown を決定的に描画し、任意の志望職種入力（`target_job_role`）の注入と分析ごとのコンテキスト初期化を行います。
@@ -74,7 +74,7 @@ uv run python package_msix.py
 
 ### Overview
 
-**SYUKATSU Support (v2.6.0)** is a cross-platform desktop application built with **Flet** and **Pydantic v2** that analyzes corporate disclosure PDFs and Vector Store knowledge bases via the **OpenAI Responses API** (`/responses`). It provides a 4-step **Simple Mode** (API key, PDF, optional target job role `target_job_role`, and one-click preset analyses backed by strict Structured Outputs) alongside an **Advanced Mode** with granular control over models, reasoning effort, system prompts, direct PDF analysis (`direct`), and `file_search` RAG (`rag`).
+**SYUKATSU Support (v2.6.1)** is a cross-platform desktop application built with **Flet** and **Pydantic v2** that analyzes corporate disclosure PDFs and Vector Store knowledge bases via the **OpenAI Responses API** (`/responses`). It provides a 4-step **Simple Mode** (API key, PDF, optional target job role `target_job_role`, and one-click preset analyses backed by strict Structured Outputs) alongside an **Advanced Mode** with granular control over models, reasoning effort, system prompts, direct PDF analysis (`direct`), and `file_search` RAG (`rag`).
 
 #### Key Features
 - **Structured Preset Analyses**: One-click `財務分析`, `人的資本分析`, and `志望動機検討` using strict JSON Schema Structured Outputs rendered deterministically to Markdown, with optional `target_job_role` injection and per-run context reset.

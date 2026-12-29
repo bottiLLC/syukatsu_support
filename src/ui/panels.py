@@ -195,7 +195,7 @@ def build_simple_panel(
         "設定 / 変更",
         icon=ft.Icons.KEY,
         on_click=on_open_api_key_dialog,
-        style=ft.ButtonStyle(padding=ft.Padding(12, 6, 12, 6)),
+        style=ft.ButtonStyle(padding=ft.Padding(10, 4, 10, 4)),
     )
 
     step1_card = ft.Card(
@@ -214,51 +214,54 @@ def build_simple_panel(
                     ),
                     ft.Row([api_btn], alignment=ft.MainAxisAlignment.END),
                 ],
-                spacing=4,
+                spacing=2,
             ),
-            padding=ft.Padding(12, 8, 12, 8),
+            padding=ft.Padding(10, 6, 10, 6),
         ),
+        margin=ft.Margin(0, 0, 0, 0),
         elevation=1,
     )
 
     file_name = ft.Text(
         "有価証券報告書 (PDF) が未選択です",
-        size=13,
+        size=12,
         weight=ft.FontWeight.BOLD,
         color=ft.Colors.GREY_800,
         text_align=ft.TextAlign.CENTER,
     )
-    file_meta = ft.Text("", size=11, color=ft.Colors.GREY_600)
+    file_meta = ft.Text("", size=10.5, color=ft.Colors.GREY_600, text_align=ft.TextAlign.CENTER)
     clear_pdf_btn = ft.TextButton("✕ 解除", icon=ft.Icons.CLOSE, visible=False, on_click=on_clear_pdf)
     pick_pdf_btn = ft.Button(
         "有報PDFを選択する",
         icon=ft.Icons.UPLOAD_FILE,
         on_click=on_pick_pdf,
-        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding(14, 8, 14, 8)),
+        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding(12, 6, 12, 6)),
     )
 
     step2_drop_zone = ft.Container(
         content=ft.Column(
             [
-                ft.Icon(ft.Icons.PICTURE_AS_PDF, size=32, color=ft.Colors.BLUE_600),
-                ft.Text(
-                    "EDINETからダウンロードした\n有価証券報告書 (PDF) を指定",
-                    size=13,
-                    weight=ft.FontWeight.BOLD,
-                    text_align=ft.TextAlign.CENTER,
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.PICTURE_AS_PDF, size=22, color=ft.Colors.BLUE_600),
+                        pick_pdf_btn,
+                        clear_pdf_btn,
+                    ],
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=8,
+                    wrap=True,
                 ),
-                pick_pdf_btn,
                 file_name,
                 file_meta,
-                clear_pdf_btn,
             ],
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             alignment=ft.MainAxisAlignment.CENTER,
-            spacing=4,
+            spacing=3,
         ),
         border=ft.Border.all(1.5, ft.Colors.BLUE_300),
         border_radius=10,
-        padding=ft.Padding(12, 8, 12, 8),
+        padding=ft.Padding(10, 6, 10, 6),
         bgcolor=ft.Colors.BLUE_50,
     )
 
@@ -273,47 +276,47 @@ def build_simple_panel(
                     ),
                     step2_drop_zone,
                 ],
-                spacing=6,
+                spacing=4,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
-            padding=ft.Padding(12, 8, 12, 8),
+            padding=ft.Padding(10, 6, 10, 6),
         ),
+        margin=ft.Margin(0, 0, 0, 0),
         elevation=1,
     )
 
     btn_preset_finance = ft.FilledButton(
         "１．財務分析",
         icon=ft.Icons.ANALYTICS,
-        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding(14, 9, 14, 9)),
+        style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8), padding=ft.Padding(12, 7, 12, 7)),
         on_click=lambda _e: page.run_task(on_preset_click, MODE_FINANCIAL),
-        expand=True,
     )
     btn_preset_human_capital = ft.FilledButton(
         "２．人的資本分析",
         icon=ft.Icons.PEOPLE_ALT,
         style=ft.ButtonStyle(
             shape=ft.RoundedRectangleBorder(radius=8),
-            padding=ft.Padding(14, 9, 14, 9),
+            padding=ft.Padding(12, 7, 12, 7),
             bgcolor=ft.Colors.TEAL_700,
         ),
         on_click=lambda _e: page.run_task(on_preset_click, MODE_HUMAN_CAPITAL),
-        expand=True,
     )
     btn_preset_entry_sheet = ft.FilledButton(
         "３．志望動機検討",
         icon=ft.Icons.LIGHTBULB,
         style=ft.ButtonStyle(
             shape=ft.RoundedRectangleBorder(radius=8),
-            padding=ft.Padding(14, 9, 14, 9),
+            padding=ft.Padding(12, 7, 12, 7),
             bgcolor=ft.Colors.AMBER_800,
         ),
         on_click=lambda _e: page.run_task(on_preset_click, MODE_ENTRY_SHEET),
-        expand=True,
     )
 
     target_role_field = ft.TextField(
         value=state.config.target_job_role,
         hint_text="例: 法人営業、研究開発、DX推進・ITエンジニア など",
         dense=True,
+        content_padding=ft.Padding(10, 8, 10, 8),
         text_size=13,
         max_length=100,
         on_change=on_target_role_change,
@@ -335,10 +338,12 @@ def build_simple_panel(
                     ),
                     target_role_field,
                 ],
-                spacing=6,
+                spacing=4,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
-            padding=ft.Padding(12, 8, 12, 8),
+            padding=ft.Padding(10, 6, 10, 6),
         ),
+        margin=ft.Margin(0, 0, 0, 0),
         elevation=1,
     )
 
@@ -360,16 +365,19 @@ def build_simple_panel(
                     btn_preset_human_capital,
                     btn_preset_entry_sheet,
                 ],
-                spacing=6,
+                spacing=5,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
-            padding=ft.Padding(12, 8, 12, 8),
+            padding=ft.Padding(10, 6, 10, 6),
         ),
+        margin=ft.Margin(0, 0, 0, 0),
         elevation=1,
     )
 
     panel = ft.Column(
         [step1_card, step2_card, step3_card, step4_card],
-        spacing=8,
+        spacing=6,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         scroll=ft.ScrollMode.ADAPTIVE,
         expand=True,
     )
@@ -622,14 +630,15 @@ def build_right_panel(
     )
     simple_actions_row = ft.Row(
         [
-            ft.Text("※分析結果は下記ボタンから Word / テキストとして保存できます。", size=12, color=ft.Colors.GREY_700),
-            ft.Container(expand=True),
             simple_stop_btn,
             simple_reload_btn,
             simple_save_btn,
         ],
         visible=state.config.view_mode == ViewMode.SIMPLE,
         alignment=ft.MainAxisAlignment.END,
+        spacing=8,
+        run_spacing=6,
+        wrap=True,
     )
 
     column = ft.Column(
@@ -648,6 +657,7 @@ def build_right_panel(
             simple_actions_row,
             advanced_input_row,
         ],
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         expand=True,
     )
     return RightPanelWidgets(
