@@ -13,22 +13,6 @@ import sys
 from pathlib import Path
 from typing import Final
 
-from src.core.entry_sheet_report_schema import (
-    extract_partial_entry_sheet_report_markdown,
-    format_entry_sheet_report_markdown,
-    is_entry_sheet_report_dict,
-)
-from src.core.financial_report_schema import (
-    extract_partial_financial_report_markdown,
-    format_financial_report_markdown,
-    is_financial_analysis_report_dict,
-)
-from src.core.human_capital_report_schema import (
-    extract_partial_human_capital_report_markdown,
-    format_human_capital_report_markdown,
-    is_human_capital_analysis_report_dict,
-)
-
 # OpenAI Vector Store (file_search) および Web検索の内部引用マーカー正規表現
 # 例: turn1file2, fileciteturn2file0, 【turn1file2】, [turn1file2], 【4:0†source】
 # 通常の有報引用形式（[P.45 【連結損益計算書】] 等）は安全に保持
@@ -192,6 +176,11 @@ def extract_markdown_content(raw_text: str | None) -> str:
     if not raw_text:
         return ""
 
+    from src.core.structured_report_registry import (
+        extract_partial_structured_report_markdown,
+        format_structured_report_dict,
+    )
+
     trimmed = raw_text.strip()
 
     # 1. 完全なJSONのパース
@@ -200,12 +189,9 @@ def extract_markdown_content(raw_text: str | None) -> str:
         if isinstance(data, dict):
             if "markdown_content" in data:
                 return _LONE_SURROGATE_PATTERN.sub("", str(data["markdown_content"]))
-            if is_entry_sheet_report_dict(data):
-                return _LONE_SURROGATE_PATTERN.sub("", format_entry_sheet_report_markdown(data))
-            if is_human_capital_analysis_report_dict(data):
-                return _LONE_SURROGATE_PATTERN.sub("", format_human_capital_report_markdown(data))
-            if is_financial_analysis_report_dict(data):
-                return _LONE_SURROGATE_PATTERN.sub("", format_financial_report_markdown(data))
+            formatted = format_structured_report_dict(data)
+            if formatted is not None:
+                return _LONE_SURROGATE_PATTERN.sub("", formatted)
     except Exception:
         pass
 
@@ -236,13 +222,7 @@ def extract_markdown_content(raw_text: str | None) -> str:
         return _LONE_SURROGATE_PATTERN.sub("", _unescape_json_string(content_part))
 
     if trimmed.startswith("{"):
-        partial_es_md = extract_partial_entry_sheet_report_markdown(raw_text, _unescape_json_string)
-        if partial_es_md is not None:
-            return _LONE_SURROGATE_PATTERN.sub("", partial_es_md)
-        partial_hc_md = extract_partial_human_capital_report_markdown(raw_text, _unescape_json_string)
-        if partial_hc_md is not None:
-            return _LONE_SURROGATE_PATTERN.sub("", partial_hc_md)
-        partial_md = extract_partial_financial_report_markdown(raw_text, _unescape_json_string)
+        partial_md = extract_partial_structured_report_markdown(raw_text, _unescape_json_string)
         if partial_md is not None:
             return _LONE_SURROGATE_PATTERN.sub("", partial_md)
         return ""

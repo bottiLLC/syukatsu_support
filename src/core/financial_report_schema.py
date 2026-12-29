@@ -17,17 +17,23 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.models import ResponseFormatJsonSchema, ResponseTextConfig
+from src.core.structured_report_base import (
+    append_table_section,
+    as_clean_str,
+    build_strict_text_config,
+    build_table_section_schema,
+    parse_partial_json_object,
+)
+from src.models import ResponseTextConfig
 
 FINANCIAL_ANALYSIS_SCHEMA_NAME: Final[str] = "financial_analysis_report"
-
-_INCOMPLETE_UNICODE_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(r"(?<!\\)(?:\\\\)*\\u[0-9a-fA-F]{0,3}$")
+_STRENGTHS_HEADING: Final[str] = "### 💡 【表向きの強み／好材料】"
+_RISKS_HEADING: Final[str] = "### ⚠️ 【実態とリスク／就活生の注意点】"
 
 
 class FinancialTableSection(BaseModel):
@@ -74,6 +80,7 @@ class FinancialAnalysisReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    report_type: Literal["financial_analysis"] = "financial_analysis"
     company_name: str
     fiscal_period: str
     security_code: str
@@ -91,31 +98,22 @@ class FinancialAnalysisReport(BaseModel):
 
 
 def _table_section_schema(section_desc: str, table_desc: str) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "description": section_desc,
-        "properties": {
-            "summary_table_markdown": {
-                "type": "string",
-                "description": table_desc,
-            },
-            "surface_strengths": {
-                "type": "string",
-                "description": "表向きの強み・好材料（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
-            },
-            "reality_and_risks": {
-                "type": "string",
-                "description": "実態とリスク・就活生の注意点（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
-            },
-        },
-        "required": ["summary_table_markdown", "surface_strengths", "reality_and_risks"],
-        "additionalProperties": False,
-    }
+    return build_table_section_schema(
+        section_desc=section_desc,
+        table_desc=table_desc,
+        strengths_desc="表向きの強み・好材料（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
+        risks_desc="実態とリスク・就活生の注意点（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
+    )
 
 
 def get_financial_analysis_json_schema() -> dict[str, Any]:
     """OpenAI Responses API strict Structured Outputs 準拠の JSON Schema を返します。"""
     properties: dict[str, Any] = {
+        "report_type": {
+            "type": "string",
+            "enum": ["financial_analysis"],
+            "description": "レポート種別識別子（固定値: financial_analysis）。",
+        },
         "company_name": {
             "type": "string",
             "description": "提出会社名（正式名称。例: アマノ株式会社）",
@@ -237,43 +235,14 @@ def get_financial_analysis_json_schema() -> dict[str, Any]:
 
 def build_financial_analysis_text_config() -> ResponseTextConfig:
     """シンプルモード「財務分析」用の ResponseTextConfig を構築します。"""
-    fmt = ResponseFormatJsonSchema.model_validate(
-        {
-            "type": "json_schema",
-            "name": FINANCIAL_ANALYSIS_SCHEMA_NAME,
-            "strict": True,
-            "schema": get_financial_analysis_json_schema(),
-        }
-    )
-    return ResponseTextConfig(format=fmt)
+    return build_strict_text_config(FINANCIAL_ANALYSIS_SCHEMA_NAME, get_financial_analysis_json_schema())
 
 
 def is_financial_analysis_report_dict(data: dict[str, Any]) -> bool:
-    """辞書が財務分析の構造化レポート形式かどうかを判定します。"""
-    return "company_name" in data and "fiscal_period" in data and "section_1_business_model" in data
-
-
-def _as_str(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _append_table_section(lines: list[str], heading: str, section: Any) -> None:
-    if not isinstance(section, dict):
-        return
-    table = _as_str(section.get("summary_table_markdown"))
-    strengths = _as_str(section.get("surface_strengths"))
-    risks = _as_str(section.get("reality_and_risks"))
-    if not (table or strengths or risks):
-        return
-    lines.append(heading)
-    if table:
-        lines.append(table)
-    if strengths:
-        lines.append("### 💡 【表向きの強み／好材料】")
-        lines.append(strengths)
-    if risks:
-        lines.append("### ⚠️ 【実態とリスク／就活生の注意点】")
-        lines.append(risks)
+    """辞書が財務分析の構造化レポート形式かどうかを判定します（旧report_type無し形式も互換対応）。"""
+    return data.get("report_type") == "financial_analysis" or (
+        "company_name" in data and "fiscal_period" in data and "section_1_business_model" in data
+    )
 
 
 def format_financial_report_markdown(report: FinancialAnalysisReport | dict[str, Any]) -> str:
@@ -281,18 +250,18 @@ def format_financial_report_markdown(report: FinancialAnalysisReport | dict[str,
     data = report.model_dump() if isinstance(report, FinancialAnalysisReport) else report
     lines: list[str] = []
 
-    company = _as_str(data.get("company_name"))
-    period = _as_str(data.get("fiscal_period"))
+    company = as_clean_str(data.get("company_name"))
+    period = as_clean_str(data.get("fiscal_period"))
     if company or period:
         title_parts = [part for part in (company, period, "財務分析") if part]
         lines.append(f"# {' '.join(title_parts)}")
 
-    code = _as_str(data.get("security_code"))
-    term_dates = _as_str(data.get("fiscal_term_dates"))
-    std = _as_str(data.get("accounting_standard"))
-    basis = _as_str(data.get("reporting_basis"))
-    unit = _as_str(data.get("currency_unit"))
-    track = _as_str(data.get("assumed_candidate_track"))
+    code = as_clean_str(data.get("security_code"))
+    term_dates = as_clean_str(data.get("fiscal_term_dates"))
+    std = as_clean_str(data.get("accounting_standard"))
+    basis = as_clean_str(data.get("reporting_basis"))
+    unit = as_clean_str(data.get("currency_unit"))
+    track = as_clean_str(data.get("assumed_candidate_track"))
 
     meta_lines: list[str] = []
     if company or code:
@@ -312,27 +281,36 @@ def format_financial_report_markdown(report: FinancialAnalysisReport | dict[str,
         lines.append("## 0. レポート概要")
         lines.append("\n".join(meta_lines))
 
-    _append_table_section(lines, "## 1. ビジネスモデルとセグメントの実態", data.get("section_1_business_model"))
-    _append_table_section(lines, "## 2. 収益性と稼ぐ力の質", data.get("section_2_profitability"))
-    _append_table_section(lines, "## 3. 財務安全性と資本効率", data.get("section_3_financial_stability"))
-    _append_table_section(lines, "## 4. 成長戦略と資本配分の実態", data.get("section_4_strategy_allocation"))
+    for heading, key in (
+        ("## 1. ビジネスモデルとセグメントの実態", "section_1_business_model"),
+        ("## 2. 収益性と稼ぐ力の質", "section_2_profitability"),
+        ("## 3. 財務安全性と資本効率", "section_3_financial_stability"),
+        ("## 4. 成長戦略と資本配分の実態", "section_4_strategy_allocation"),
+    ):
+        append_table_section(
+            lines,
+            heading=heading,
+            section=data.get(key),
+            strengths_heading=_STRENGTHS_HEADING,
+            risks_heading=_RISKS_HEADING,
+        )
 
     sec5 = data.get("section_5_business_risks")
     if isinstance(sec5, dict):
-        s5_strengths = _as_str(sec5.get("surface_strengths"))
-        s5_risks = _as_str(sec5.get("reality_and_risks"))
+        s5_strengths = as_clean_str(sec5.get("surface_strengths"))
+        s5_risks = as_clean_str(sec5.get("reality_and_risks"))
         if s5_strengths or s5_risks:
             lines.append("## 5. 事業リスクと新卒キャリアへの影響")
             if s5_strengths:
-                lines.append("### 💡 【表向きの強み／好材料】")
+                lines.append(_STRENGTHS_HEADING)
                 lines.append(s5_strengths)
             if s5_risks:
-                lines.append("### ⚠️ 【実態とリスク／就活生の注意点】")
+                lines.append(_RISKS_HEADING)
                 lines.append(s5_risks)
 
     sec6 = data.get("section_6_verdict_and_questions")
     if isinstance(sec6, dict):
-        phase_fit = _as_str(sec6.get("business_phase_and_fit"))
+        phase_fit = as_clean_str(sec6.get("business_phase_and_fit"))
         questions = sec6.get("reverse_questions")
         has_questions = isinstance(questions, list) and any(isinstance(q, dict) and q for q in questions)
         if phase_fit or has_questions:
@@ -344,10 +322,10 @@ def format_financial_report_markdown(report: FinancialAnalysisReport | dict[str,
                 for idx, item in enumerate(questions, start=1):
                     if not isinstance(item, dict):
                         continue
-                    q_title = _as_str(item.get("title"))
-                    script = _as_str(item.get("spoken_script"))
-                    intent = _as_str(item.get("strategic_intent"))
-                    followup = _as_str(item.get("expected_answer_and_followup"))
+                    q_title = as_clean_str(item.get("title"))
+                    script = as_clean_str(item.get("spoken_script"))
+                    intent = as_clean_str(item.get("strategic_intent"))
+                    followup = as_clean_str(item.get("expected_answer_and_followup"))
                     if not (q_title or script or intent or followup):
                         continue
                     lines.append(f"### 逆質問 {idx}: {q_title}" if q_title else f"### 逆質問 {idx}")
@@ -364,139 +342,12 @@ def format_financial_report_markdown(report: FinancialAnalysisReport | dict[str,
     return "\n\n".join(lines)
 
 
-class _PartialJsonParser:
-    """ストリーミング途中の不完全なJSONから受信済みフィールドを安全に復元する単一パスパーサー。"""
-
-    def __init__(self, text: str, unescape_fn: Callable[[str], str]) -> None:
-        self._text = text
-        self._len = len(text)
-        self._pos = 0
-        self._unescape = unescape_fn
-
-    def _skip_ws(self) -> None:
-        while self._pos < self._len and self._text[self._pos] in " \t\r\n":
-            self._pos += 1
-
-    def _parse_string(self) -> str:
-        if self._pos >= self._len or self._text[self._pos] != '"':
-            return ""
-        self._pos += 1
-        start = self._pos
-        closed = False
-        while self._pos < self._len:
-            ch = self._text[self._pos]
-            if ch == "\\":
-                self._pos += 2
-                continue
-            if ch == '"':
-                raw = self._text[start : self._pos]
-                self._pos += 1
-                closed = True
-                break
-            self._pos += 1
-        else:
-            raw = self._text[start:]
-
-        if not closed:
-            trailing_bs = len(raw) - len(raw.rstrip("\\"))
-            if trailing_bs % 2 == 1:
-                raw = raw[:-1]
-            else:
-                inc_match = _INCOMPLETE_UNICODE_ESCAPE_RE.search(raw)
-                if inc_match:
-                    tail = inc_match.group(0)
-                    idx = tail.rfind("\\u")
-                    if idx >= 0:
-                        raw = raw[: inc_match.start() + idx]
-        return self._unescape(raw)
-
-    def _parse_object(self) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        if self._pos >= self._len or self._text[self._pos] != "{":
-            return result
-        self._pos += 1
-        while self._pos < self._len:
-            self._skip_ws()
-            if self._pos >= self._len:
-                break
-            if self._text[self._pos] == "}":
-                self._pos += 1
-                break
-            if self._text[self._pos] != '"':
-                break
-            key = self._parse_string()
-            self._skip_ws()
-            if self._pos >= self._len or self._text[self._pos] != ":":
-                break
-            self._pos += 1
-            self._skip_ws()
-            if self._pos >= self._len:
-                break
-            val = self._parse_value()
-            result[key] = val
-            self._skip_ws()
-            if self._pos < self._len and self._text[self._pos] == ",":
-                self._pos += 1
-                continue
-            if self._pos < self._len and self._text[self._pos] == "}":
-                self._pos += 1
-                break
-        return result
-
-    def _parse_array(self) -> list[Any]:
-        items: list[Any] = []
-        if self._pos >= self._len or self._text[self._pos] != "[":
-            return items
-        self._pos += 1
-        while self._pos < self._len:
-            self._skip_ws()
-            if self._pos >= self._len:
-                break
-            if self._text[self._pos] == "]":
-                self._pos += 1
-                break
-            items.append(self._parse_value())
-            self._skip_ws()
-            if self._pos < self._len and self._text[self._pos] == ",":
-                self._pos += 1
-                continue
-            if self._pos < self._len and self._text[self._pos] == "]":
-                self._pos += 1
-                break
-        return items
-
-    def _parse_value(self) -> Any:
-        self._skip_ws()
-        if self._pos >= self._len:
-            return None
-        ch = self._text[self._pos]
-        if ch == '"':
-            return self._parse_string()
-        if ch == "{":
-            return self._parse_object()
-        if ch == "[":
-            return self._parse_array()
-        start = self._pos
-        while self._pos < self._len and self._text[self._pos] not in ",}] \t\r\n":
-            self._pos += 1
-        return self._text[start : self._pos]
-
-    def parse_root(self) -> dict[str, Any]:
-        self._skip_ws()
-        if self._pos < self._len and self._text[self._pos] == "{":
-            return self._parse_object()
-        return {}
-
-
-def parse_partial_json_object(raw_text: str, unescape_fn: Callable[[str], str]) -> dict[str, Any]:
-    """不完全なJSONオブジェクト文字列から受信済みフィールドを辞書として安全に復元します。"""
-    return _PartialJsonParser(raw_text, unescape_fn).parse_root()
-
-
 def extract_partial_financial_report_markdown(raw_text: str, unescape_fn: Callable[[str], str]) -> str | None:
     """財務分析JSONストリーム断片を解析し、現時点までに受信したMarkdown文字列を返します。"""
     trimmed = raw_text.lstrip()
-    if not trimmed.startswith("{") or '"company_name"' not in trimmed:
+    if not trimmed.startswith("{"):
+        return None
+    if '"financial_analysis"' not in trimmed and '"company_name"' not in trimmed:
         return None
     partial_data = parse_partial_json_object(trimmed, unescape_fn)
     return format_financial_report_markdown(partial_data)

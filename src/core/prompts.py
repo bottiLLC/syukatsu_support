@@ -62,6 +62,7 @@ SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM: Final[str] = (
     "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)\n"
     "Populate every field of the `financial_analysis_report` JSON schema strictly following the analytical rules "
     "and dynamic length targets above.\n"
+    '- Set `report_type` to `"financial_analysis"`.\n'
     "- Set `company_name` to the official submitting company name only (e.g., アマノ株式会社) and `fiscal_period` "
     "to the period label only (e.g., 第100期, without date ranges). Put the fiscal date range in `fiscal_term_dates`.\n"
     "- Do NOT repeat section headings (e.g., `## 1. ...`) or `💡 【表向きの強み／好材料】` / "

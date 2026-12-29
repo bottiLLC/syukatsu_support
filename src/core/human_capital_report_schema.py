@@ -22,10 +22,18 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.core.financial_report_schema import parse_partial_json_object
-from src.models import ResponseFormatJsonSchema, ResponseTextConfig
+from src.core.structured_report_base import (
+    append_table_section,
+    as_clean_str,
+    build_strict_text_config,
+    build_table_section_schema,
+    parse_partial_json_object,
+)
+from src.models import ResponseTextConfig
 
 HUMAN_CAPITAL_SCHEMA_NAME: Final[str] = "human_capital_analysis_report"
+_STRENGTHS_HEADING: Final[str] = "### 💡 【表向きの魅力／公式アピール】"
+_RISKS_HEADING: Final[str] = "### ⚠️ 【現場の実態／就活生の注意点】"
 
 
 class HumanCapitalTableSection(BaseModel):
@@ -89,26 +97,12 @@ class HumanCapitalAnalysisReport(BaseModel):
 
 
 def _table_section_schema(section_desc: str, table_desc: str) -> dict[str, Any]:
-    return {
-        "type": "object",
-        "description": section_desc,
-        "properties": {
-            "summary_table_markdown": {
-                "type": "string",
-                "description": table_desc,
-            },
-            "surface_strengths": {
-                "type": "string",
-                "description": "表向きの魅力・公式アピール（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
-            },
-            "reality_and_risks": {
-                "type": "string",
-                "description": "現場の実態・就活生の注意点（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
-            },
-        },
-        "required": ["summary_table_markdown", "surface_strengths", "reality_and_risks"],
-        "additionalProperties": False,
-    }
+    return build_table_section_schema(
+        section_desc=section_desc,
+        table_desc=table_desc,
+        strengths_desc="表向きの魅力・公式アピール（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
+        risks_desc="現場の実態・就活生の注意点（本文のみ。見出しラベルや絵文字プレフィックスは含めない）。",
+    )
 
 
 def get_human_capital_analysis_json_schema() -> dict[str, Any]:
@@ -237,15 +231,7 @@ def get_human_capital_analysis_json_schema() -> dict[str, Any]:
 
 def build_human_capital_analysis_text_config() -> ResponseTextConfig:
     """シンプルモード「人的資本分析」用の ResponseTextConfig を構築します。"""
-    fmt = ResponseFormatJsonSchema.model_validate(
-        {
-            "type": "json_schema",
-            "name": HUMAN_CAPITAL_SCHEMA_NAME,
-            "strict": True,
-            "schema": get_human_capital_analysis_json_schema(),
-        }
-    )
-    return ResponseTextConfig(format=fmt)
+    return build_strict_text_config(HUMAN_CAPITAL_SCHEMA_NAME, get_human_capital_analysis_json_schema())
 
 
 def is_human_capital_analysis_report_dict(data: dict[str, Any]) -> bool:
@@ -253,44 +239,21 @@ def is_human_capital_analysis_report_dict(data: dict[str, Any]) -> bool:
     return data.get("report_type") == "human_capital_analysis" or "section_1_workforce_and_salary" in data
 
 
-def _as_str(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _append_table_section(lines: list[str], heading: str, section: Any) -> None:
-    if not isinstance(section, dict):
-        return
-    table = _as_str(section.get("summary_table_markdown"))
-    strengths = _as_str(section.get("surface_strengths"))
-    risks = _as_str(section.get("reality_and_risks"))
-    if not (table or strengths or risks):
-        return
-    lines.append(heading)
-    if table:
-        lines.append(table)
-    if strengths:
-        lines.append("### 💡 【表向きの魅力／公式アピール】")
-        lines.append(strengths)
-    if risks:
-        lines.append("### ⚠️ 【現場の実態／就活生の注意点】")
-        lines.append(risks)
-
-
 def format_human_capital_report_markdown(report: HumanCapitalAnalysisReport | dict[str, Any]) -> str:
     """完全またはストリーミング途中の人的資本分析構造化データを定型Markdownに整形します。"""
     data = report.model_dump() if isinstance(report, HumanCapitalAnalysisReport) else report
     lines: list[str] = []
 
-    company = _as_str(data.get("company_name"))
-    period = _as_str(data.get("fiscal_period"))
+    company = as_clean_str(data.get("company_name"))
+    period = as_clean_str(data.get("fiscal_period"))
     if company or period:
         title_parts = [part for part in (company, period, "人的資本分析") if part]
         lines.append(f"# {' '.join(title_parts)}")
 
-    code = _as_str(data.get("security_code"))
-    entity_type = _as_str(data.get("entity_type"))
-    headcount = _as_str(data.get("headcount_summary"))
-    track = _as_str(data.get("assumed_candidate_track"))
+    code = as_clean_str(data.get("security_code"))
+    entity_type = as_clean_str(data.get("entity_type"))
+    headcount = as_clean_str(data.get("headcount_summary"))
+    track = as_clean_str(data.get("assumed_candidate_track"))
 
     meta_lines: list[str] = []
     if company or code:
@@ -310,42 +273,35 @@ def format_human_capital_report_markdown(report: HumanCapitalAnalysisReport | di
         lines.append("## 0. レポート概要")
         lines.append("\n".join(meta_lines))
 
-    _append_table_section(
-        lines,
-        "## 1. 人員構成・非正規比率と給与の実態",
-        data.get("section_1_workforce_and_salary"),
-    )
-    _append_table_section(
-        lines,
-        "## 2. 多様性・インクルージョンと昇進ボトルネック",
-        data.get("section_2_diversity_and_promotion"),
-    )
-    _append_table_section(
-        lines,
-        "## 3. 働きやすさ・定着率と組織の健全性",
-        data.get("section_3_wlb_and_retention"),
-    )
-    _append_table_section(
-        lines,
-        "## 4. 人的資本戦略と人材投資の本気度（ROI）",
-        data.get("section_4_human_capital_strategy"),
-    )
+    for heading, key in (
+        ("## 1. 人員構成・非正規比率と給与の実態", "section_1_workforce_and_salary"),
+        ("## 2. 多様性・インクルージョンと昇進ボトルネック", "section_2_diversity_and_promotion"),
+        ("## 3. 働きやすさ・定着率と組織の健全性", "section_3_wlb_and_retention"),
+        ("## 4. 人的資本戦略と人材投資の本気度（ROI）", "section_4_human_capital_strategy"),
+    ):
+        append_table_section(
+            lines,
+            heading=heading,
+            section=data.get(key),
+            strengths_heading=_STRENGTHS_HEADING,
+            risks_heading=_RISKS_HEADING,
+        )
 
     sec5 = data.get("section_5_culture_and_career_fit")
     if isinstance(sec5, dict):
-        persona = _as_str(sec5.get("culture_persona"))
-        s5_strengths = _as_str(sec5.get("surface_strengths"))
-        s5_risks = _as_str(sec5.get("reality_and_risks"))
+        persona = as_clean_str(sec5.get("culture_persona"))
+        s5_strengths = as_clean_str(sec5.get("surface_strengths"))
+        s5_risks = as_clean_str(sec5.get("reality_and_risks"))
         if persona or s5_strengths or s5_risks:
             lines.append("## 5. 企業カルチャー診断と20代キャリアの適合性")
             if persona:
                 lines.append("### カルチャーペルソナ診断")
                 lines.append(persona)
             if s5_strengths:
-                lines.append("### 💡 【表向きの魅力／公式アピール】")
+                lines.append(_STRENGTHS_HEADING)
                 lines.append(s5_strengths)
             if s5_risks:
-                lines.append("### ⚠️ 【現場の実態／就活生の注意点】")
+                lines.append(_RISKS_HEADING)
                 lines.append(s5_risks)
 
     sec6 = data.get("section_6_hr_reverse_questions")
@@ -358,11 +314,11 @@ def format_human_capital_report_markdown(report: HumanCapitalAnalysisReport | di
                 for idx, item in enumerate(questions, start=1):
                     if not isinstance(item, dict):
                         continue
-                    audience = _as_str(item.get("target_audience"))
-                    q_title = _as_str(item.get("title"))
-                    script = _as_str(item.get("spoken_script"))
-                    probe = _as_str(item.get("hidden_probe"))
-                    decoding = _as_str(item.get("decoding_answer"))
+                    audience = as_clean_str(item.get("target_audience"))
+                    q_title = as_clean_str(item.get("title"))
+                    script = as_clean_str(item.get("spoken_script"))
+                    probe = as_clean_str(item.get("hidden_probe"))
+                    decoding = as_clean_str(item.get("decoding_answer"))
                     if not (audience or q_title or script or probe or decoding):
                         continue
                     heading = f"### 逆質問 {idx}"

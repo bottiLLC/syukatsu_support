@@ -22,8 +22,12 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.core.financial_report_schema import parse_partial_json_object
-from src.models import ResponseFormatJsonSchema, ResponseTextConfig
+from src.core.structured_report_base import (
+    as_clean_str,
+    build_strict_text_config,
+    parse_partial_json_object,
+)
+from src.models import ResponseTextConfig
 
 ENTRY_SHEET_SCHEMA_NAME: Final[str] = "entry_sheet_motivation_report"
 
@@ -261,15 +265,7 @@ def get_entry_sheet_analysis_json_schema() -> dict[str, Any]:
 
 def build_entry_sheet_analysis_text_config() -> ResponseTextConfig:
     """シンプルモード「志望動機検討」用の ResponseTextConfig を構築します。"""
-    fmt = ResponseFormatJsonSchema.model_validate(
-        {
-            "type": "json_schema",
-            "name": ENTRY_SHEET_SCHEMA_NAME,
-            "strict": True,
-            "schema": get_entry_sheet_analysis_json_schema(),
-        }
-    )
-    return ResponseTextConfig(format=fmt)
+    return build_strict_text_config(ENTRY_SHEET_SCHEMA_NAME, get_entry_sheet_analysis_json_schema())
 
 
 def is_entry_sheet_report_dict(data: dict[str, Any]) -> bool:
@@ -277,24 +273,20 @@ def is_entry_sheet_report_dict(data: dict[str, Any]) -> bool:
     return data.get("report_type") == "entry_sheet_motivation" or "section_1_urgency_vision_vs_friction" in data
 
 
-def _as_str(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
 def format_entry_sheet_report_markdown(report: EntrySheetMotivationReport | dict[str, Any]) -> str:
     """完全またはストリーミング途中の志望動機検討構造化データを定型Markdownに整形します。"""
     data = report.model_dump() if isinstance(report, EntrySheetMotivationReport) else report
     lines: list[str] = []
 
-    company = _as_str(data.get("company_name"))
-    period = _as_str(data.get("fiscal_period"))
+    company = as_clean_str(data.get("company_name"))
+    period = as_clean_str(data.get("fiscal_period"))
     if company or period:
         title_parts = [part for part in (company, period, "志望動機検討") if part]
         lines.append(f"# {' '.join(title_parts)}")
 
-    code = _as_str(data.get("security_code"))
-    core_biz = _as_str(data.get("core_business_identity"))
-    context = _as_str(data.get("assumed_candidate_context"))
+    code = as_clean_str(data.get("security_code"))
+    core_biz = as_clean_str(data.get("core_business_identity"))
+    context = as_clean_str(data.get("assumed_candidate_context"))
 
     meta_lines: list[str] = []
     if company or code:
@@ -314,9 +306,9 @@ def format_entry_sheet_report_markdown(report: EntrySheetMotivationReport | dict
 
     sec1 = data.get("section_1_urgency_vision_vs_friction")
     if isinstance(sec1, dict):
-        tbl = _as_str(sec1.get("contrast_table_markdown"))
-        ideal = _as_str(sec1.get("vision_ideal"))
-        friction = _as_str(sec1.get("frontline_friction"))
+        tbl = as_clean_str(sec1.get("contrast_table_markdown"))
+        ideal = as_clean_str(sec1.get("vision_ideal"))
+        friction = as_clean_str(sec1.get("frontline_friction"))
         if tbl or ideal or friction:
             lines.append("## 1. 経営のリアルな危機感：理想（✨）vs 現場の壁（🔥）")
             if tbl:
@@ -330,8 +322,8 @@ def format_entry_sheet_report_markdown(report: EntrySheetMotivationReport | dict
 
     sec2 = data.get("section_2_why_this_company")
     if isinstance(sec2, dict):
-        formula = _as_str(sec2.get("unique_asset_x_bottleneck"))
-        strengths = _as_str(sec2.get("recommended_strength_profiles"))
+        formula = as_clean_str(sec2.get("unique_asset_x_bottleneck"))
+        strengths = as_clean_str(sec2.get("recommended_strength_profiles"))
         if formula or strengths:
             lines.append("## 2. 他社と差別化する「なぜ御社か」の中核ロジック")
             if formula:
@@ -343,9 +335,9 @@ def format_entry_sheet_report_markdown(report: EntrySheetMotivationReport | dict
 
     sec3 = data.get("section_3_strategic_vocabulary")
     if isinstance(sec3, dict):
-        vtbl = _as_str(sec3.get("vocabulary_table_markdown"))
-        ng_txt = _as_str(sec3.get("ng_phrases_critique"))
-        killer_txt = _as_str(sec3.get("killer_terms_usage"))
+        vtbl = as_clean_str(sec3.get("vocabulary_table_markdown"))
+        ng_txt = as_clean_str(sec3.get("ng_phrases_critique"))
+        killer_txt = as_clean_str(sec3.get("killer_terms_usage"))
         if vtbl or ng_txt or killer_txt:
             lines.append("## 3. 戦略ボキャブラリー：NGワード（⚠️）vs 有報キラーワード（🎯）")
             if vtbl:
@@ -359,9 +351,9 @@ def format_entry_sheet_report_markdown(report: EntrySheetMotivationReport | dict
 
     sec4 = data.get("section_4_es_blueprints")
     if isinstance(sec4, dict):
-        blueprints = _as_str(sec4.get("role_blueprints"))
-        draft = _as_str(sec4.get("es_draft_400_chars"))
-        defense = _as_str(sec4.get("interview_drill_defense"))
+        blueprints = as_clean_str(sec4.get("role_blueprints"))
+        draft = as_clean_str(sec4.get("es_draft_400_chars"))
+        defense = as_clean_str(sec4.get("interview_drill_defense"))
         if blueprints or draft or defense:
             lines.append("## 4. 職種別・志望動機設計図と400字ES骨格・深掘り対策")
             if blueprints:
@@ -384,10 +376,10 @@ def format_entry_sheet_report_markdown(report: EntrySheetMotivationReport | dict
                 for idx, item in enumerate(questions, start=1):
                     if not isinstance(item, dict):
                         continue
-                    q_title = _as_str(item.get("title"))
-                    script = _as_str(item.get("spoken_script"))
-                    impression = _as_str(item.get("impression_created"))
-                    bridge = _as_str(item.get("bridge_to_self_pr"))
+                    q_title = as_clean_str(item.get("title"))
+                    script = as_clean_str(item.get("spoken_script"))
+                    impression = as_clean_str(item.get("impression_created"))
+                    bridge = as_clean_str(item.get("bridge_to_self_pr"))
                     if not (q_title or script or impression or bridge):
                         continue
                     lines.append(f"### 逆質問 {idx}: {q_title}" if q_title else f"### 逆質問 {idx}")
