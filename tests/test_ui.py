@@ -197,6 +197,7 @@ async def test_preset_submit_resets_context_and_suppresses_user_prompt(
         *,
         model_override: str | None = None,
         reasoning_effort_override: str | None = None,
+        text_config_override: object = None,
     ) -> None:
         recorded_calls.append(
             {
@@ -205,6 +206,7 @@ async def test_preset_submit_resets_context_and_suppresses_user_prompt(
                 "show_user_prompt": show_user_prompt,
                 "model_override": model_override,
                 "reasoning_effort_override": reasoning_effort_override,
+                "text_config_override": text_config_override,
             }
         )
 

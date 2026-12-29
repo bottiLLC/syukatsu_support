@@ -1302,3 +1302,63 @@ async def test_handle_preset_submit_applies_target_job_role_for_financial_mode(t
     assert isinstance(captured[1].input, list)
     dev_text_blank = "\n".join(str(msg.content) for msg in captured[1].input if msg.role == "developer")
     assert TARGET_JOB_ROLE_PLACEHOLDER in dev_text_blank
+
+
+@pytest.mark.asyncio
+async def test_simple_financial_uses_structured_schema_while_other_modes_and_advanced_keep_default(
+    tmp_path: Path,
+) -> None:
+    """シンプルモードの財務分析のみ専用JSON Schemaを使用し、他モードや詳細モードは既定スキーマを維持することを検証します。"""
+    from src.core.financial_report_schema import FINANCIAL_ANALYSIS_SCHEMA_NAME
+    from src.core.prompts import SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM
+
+    pdf = tmp_path / "sample.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%test")
+
+    state = AppState()
+    state.config.api_key = "sk-test-123"
+    state.config.active_pdf_path = str(pdf)
+    state._uploaded_file_cache[(str(pdf.resolve()), pdf.stat().st_mtime_ns, pdf.stat().st_size)] = "file_pdf_1"
+    state.client = MagicMock()
+
+    captured: list[ResponseRequestPayload] = []
+
+    async def fake_stream(payload: ResponseRequestPayload, _ev: object) -> AsyncGenerator[StreamResult]:
+        captured.append(payload)
+        yield StreamResponseCreated(response_id=f"resp_schema_{len(captured)}")
+        yield StreamUsage(input_tokens=10, output_tokens=20, total_tokens=30)
+
+    mock_usecase = MagicMock()
+    mock_usecase.execute_analysis_stream = fake_stream
+    state.llm_usecase = mock_usecase
+
+    # 1. Simple mode + 財務分析 -> financial_analysis_report schema + addendum
+    state.config.view_mode = ViewMode.SIMPLE
+    state.config.target_job_role = "法人営業"
+    await state.handle_preset_submit("財務分析")
+    assert len(captured) == 1
+    assert captured[0].text is not None
+    assert captured[0].text.format.name == FINANCIAL_ANALYSIS_SCHEMA_NAME
+    assert captured[0].text.format.strict is True
+    assert isinstance(captured[0].input, list)
+    dev_simple_fin = "\n".join(str(msg.content) for msg in captured[0].input if msg.role == "developer")
+    assert "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)" in dev_simple_fin
+    assert "法人営業" in dev_simple_fin
+    assert SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM.splitlines()[0] in dev_simple_fin
+
+    # 2. Simple mode + 人的資本分析 -> default markdown_response schema
+    await state.handle_preset_submit("人的資本分析")
+    assert len(captured) == 2
+    assert captured[1].text is not None
+    assert captured[1].text.format.name == "markdown_response"
+
+    # 3. Advanced mode + 財務分析 prompt -> default markdown_response schema without simple addendum
+    state.config.view_mode = ViewMode.ADVANCED
+    await state.clear_context()
+    await state.handle_submit("分析して", state.get_system_prompt("財務分析"), show_user_prompt=False)
+    assert len(captured) == 3
+    assert captured[2].text is not None
+    assert captured[2].text.format.name == "markdown_response"
+    assert isinstance(captured[2].input, list)
+    dev_adv_fin = "\n".join(str(msg.content) for msg in captured[2].input if msg.role == "developer")
+    assert "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)" not in dev_adv_fin

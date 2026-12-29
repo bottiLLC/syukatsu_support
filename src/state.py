@@ -16,9 +16,16 @@ import structlog
 from src.application.usecases.llm_usecase import LLMUseCase
 from src.application.usecases.rag_usecase import RAGUseCase
 from src.core.errors import mask_secrets, translate_api_error
+from src.core.financial_report_schema import build_financial_analysis_text_config
 from src.core.message_builder import build_input_messages as build_input_messages
 from src.core.pricing import CostCalculator, calculate_max_output_tokens
-from src.core.prompts import MODE_NO_PROMPT, PromptManager, apply_target_job_role
+from src.core.prompts import (
+    MODE_FINANCIAL,
+    MODE_NO_PROMPT,
+    PromptManager,
+    apply_target_job_role,
+    build_simple_financial_prompt,
+)
 from src.core.utils import extract_vector_store_id
 from src.infrastructure.openai_client import OpenAIClient
 from src.infrastructure.security import ConfigManager
@@ -30,6 +37,7 @@ from src.models import (
     ReasoningEffort,
     ReasoningOptions,
     ResponseRequestPayload,
+    ResponseTextConfig,
     RetrievedResponse,
     StreamCancelled,
     StreamError,
@@ -372,7 +380,11 @@ class AppState:
             if not sys_prompt:
                 await self._notify_error("モードエラー", f"分析モード「{mode_name}」のプロンプトが見つかりません。")
                 return
-            sys_prompt = apply_target_job_role(sys_prompt, self.config.target_job_role)
+            is_simple_financial = self.config.view_mode == ViewMode.SIMPLE and mode_name == MODE_FINANCIAL
+            if is_simple_financial:
+                sys_prompt = build_simple_financial_prompt(sys_prompt, self.config.target_job_role)
+            else:
+                sys_prompt = apply_target_job_role(sys_prompt, self.config.target_job_role)
 
             if not self.config.api_key:
                 await self._notify_error(
@@ -396,6 +408,7 @@ class AppState:
                     show_user_prompt=False,
                     model_override=AppConfigDefaults.DEFAULT_MODEL,
                     reasoning_effort_override=AppConfigDefaults.DEFAULT_REASONING,
+                    text_config_override=build_financial_analysis_text_config() if is_simple_financial else None,
                 )
             else:
                 await self.handle_submit(user_query, sys_prompt, show_user_prompt=False)
@@ -410,6 +423,7 @@ class AppState:
         *,
         model_override: str | None = None,
         reasoning_effort_override: ReasoningEffort | None = None,
+        text_config_override: ResponseTextConfig | None = None,
     ) -> None:
         """ユーザーリクエストを検証し、LLM分析ストリーミングを実行・監視します。"""
         if self.is_processing or not user_input.strip():
@@ -535,6 +549,7 @@ class AppState:
                     tools=tools,
                     background=True,
                     stream=True,
+                    text=text_config_override if text_config_override is not None else ResponseTextConfig(),
                     max_output_tokens=max_output_tokens,
                 )
             except Exception as e:

@@ -46,6 +46,23 @@ def apply_target_job_role(prompt: str, target_job_role: str | None) -> str:
     return prompt.replace(TARGET_JOB_ROLE_PLACEHOLDER, normalized_role)
 
 
+SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM: Final[str] = (
+    "### STRUCTURED OUTPUT FORMAT (SIMPLE MODE)\n"
+    "Populate every field of the `financial_analysis_report` JSON schema strictly following the analytical rules "
+    "and dynamic length targets above.\n"
+    "- Set `company_name` to the official submitting company name only (e.g., アマノ株式会社) and `fiscal_period` "
+    "to the period label only (e.g., 第100期, without date ranges). Put the fiscal date range in `fiscal_term_dates`.\n"
+    "- Do NOT repeat section headings (e.g., `## 1. ...`) or `💡 【表向きの強み／好材料】` / "
+    "`⚠️ 【実態とリスク／就活生の注意点】` labels inside field values; the application renders all fixed headings.\n"
+    "- Format `summary_table_markdown` fields as clean GitHub Flavored Markdown tables."
+)
+
+
+def build_simple_financial_prompt(base_prompt: str, target_job_role: str | None) -> str:
+    """シンプルモードの財務分析用に志望職種注入と構造化出力指示を付与します。"""
+    return f"{apply_target_job_role(base_prompt, target_job_role)}\n\n{SIMPLE_FINANCIAL_STRUCTURED_OUTPUT_ADDENDUM}"
+
+
 # 旧分析モード名との後方互換マッピング
 LEGACY_MODE_MAPPING: Final[MappingProxyType[str, str]] = MappingProxyType(
     {
