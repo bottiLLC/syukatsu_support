@@ -1,8 +1,8 @@
-# AI Handoff Specification — SYUKATSU Support (v2.6.2)
+# AI Handoff Specification — SYUKATSU Support (v2.6.3)
 
 ## 1. Purpose & Runtime
 - **Scope**: Windows/cross-platform desktop AI assistant analyzing corporate disclosure PDFs (e.g., 有価証券報告書) and OpenAI Vector Stores via the OpenAI Responses API (`/responses`), exporting Markdown reports to `.docx`/`.txt`.
-- **Version**: `2.6.2` (`pyproject.toml`, `src/__init__.py::APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.6.2.0` in `AppxManifest.xml`).
+- **Version**: `2.6.3` (`pyproject.toml`, `src/__init__.py::APP_VERSION`, `installer.iss`; MSIX/PE 4-part `2.6.3.0` in `AppxManifest.xml`).
 - **Stack**: Python `>=3.14`, `flet==1.2.2`, `flet-desktop==1.2.2`, `openai==2.15.0`, `pydantic>=2.0.0`, `pydantic-settings`, `python-dotenv`, `cryptography`, `tenacity`, `structlog>=25.5.0`, `python-docx>=1.2.0`.
 - **Dev/CI Tools**: `uv`, `pytest` (`--cov=src --cov-branch`), `pytest-asyncio`, `hypothesis`, `pytest-mock`, `respx`, `ruff`, `mypy` (`strict = true`), `pytest-cov`, `pyinstaller>=6.19.0`, `vulture>=2.16`.
 - **Entrypoints**: `app.py` (GUI launcher & `--smoke-test [--smoke-test-report <path>]`), `src/app.py::main(page: ft.Page)`, `build.py` (PyInstaller `--onedir` + DPI manifest + PE checksum), `package_msix.py` (MSIX staging/validation/MakeAppx), `installer.iss` (Inno Setup 6).
@@ -57,7 +57,7 @@ flowchart TD
 | File / Module | Responsibility | Inputs (Args / State) | Outputs / Return | Side Effects (DB / File / Session / Network) |
 | :--- | :--- | :--- | :--- | :--- |
 | `app.py` | Root entry point, `sys.path` setup, smoke test runner | `sys.argv` (`--smoke-test`, `--smoke-test-report`) | Exit code / JSON report | Launches Flet app or writes smoke report |
-| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.6.2"` | None |
+| `src/__init__.py` | Canonical version constant | None | `APP_VERSION: Final[str] = "2.6.3"` | None |
 | `src/app.py` | Flet `main(page)` init & top-level error boundary | `ft.Page` | `None` | Calls `setup_logging()`, builds `SyukatsuSupportApp` |
 | `src/models.py` | Pydantic v2 config (`app_version`, `target_job_role`, `validate_model_and_reasoning`), payload (`max_output_tokens >= 16`), stream event schemas (`StreamCancelled`, `StreamIncomplete.usage`, `StreamUsage >= 0`) | Raw dicts / model IDs / reasoning effort | Validated immutable/typed models | None |
 | `src/state.py` | Reactive orchestrator (`AppState`), strict `reloadable_response_id` / `reloadable_response_model` (cleared at `handle_submit()` start; no fallback to `last_response_id`), `set_view_mode()` guard during `is_processing`/`_submitting_preset`, race-safe `cancel_generation()`, `set_target_job_role()`, Simple-mode direct & structured-output isolation, `reset_conversation_chain()`, `shutdown()` | User actions, `UserConfig`, callbacks | Stream updates via `_notify` | Reads/saves config, invokes OpenAI via usecases |
@@ -115,7 +115,7 @@ flowchart TD
   - `PRICING_TABLE`: immutable `MappingProxyType[str, ModelPricing]` covering `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, and legacy entries (`gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.4-pro`, `gpt-5.4`).
 
 ## 5. Design Invariants & Failure Boundaries
-- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.6.2"`), `src/__init__.py::APP_VERSION`, `installer.iss` (`MyAppVersion`), and `AppxManifest.xml` (`2.6.2.0`) MUST stay aligned. `build.py::parse_windows_version()` enforces strict 4-part uint16 format; `tests/test_packaging.py` enforces parity.
+- **Version Single Source of Truth**: `pyproject.toml` (`version = "2.6.3"`), `src/__init__.py::APP_VERSION`, `installer.iss` (`MyAppVersion`), and `AppxManifest.xml` (`2.6.3.0`) MUST stay aligned. `build.py::parse_windows_version()` enforces strict 4-part uint16 format; `tests/test_packaging.py` enforces parity.
 - **Model / Reasoning Interlock**: `UserConfig.validate_model_and_reasoning`, `ResponseRequestPayload.validate_model_and_reasoning`, and `supports_reasoning_none(model)` enforce that `reasoning.effort == "none"` is allowed only on `gpt-6.1-terra` and `gpt-6-luna`.
 - **Developer Role Invariant**: `InputMessage.validate_developer_content` forbids `InputFileContent` in `developer` messages.
 - **Simple-Mode Strict Structured Outputs & Partial Streaming Parser**: All 3 preset modes dispatch via `STRUCTURED_REPORT_SPECS` using strict JSON Schema (`ResponseFormatJsonSchema.strict = True`). Streaming fragments are rendered incrementally to deterministic Markdown via `_PartialJsonParser` / `parse_partial_json_object` in `src/core/structured_report_base.py`.
@@ -124,6 +124,7 @@ flowchart TD
 - **Zero-Retry Billing Safety (Immutable)**: `OpenAIClient._get_client()` MUST use `AsyncOpenAI(..., max_retries=0)`. Automatic retries on billed creation requests (`POST /responses` / `_create_stream`) and mutating/delete RAG operations are strictly prohibited on 429 / 5xx / timeout / disconnect; fail fast with a Japanese error message. Automatic retry (`@resilient_api_call()`) is allowed only on non-billed idempotent read operations.
 - **Disconnect Zero-Cost Reload & State Separation (Immutable)**: Separate `reloadable_response_id` (zero-cost reload) from `last_response_id` (next-turn chain). Clear `reloadable_response_id` / `reloadable_response_model` at `handle_submit()` start; `reload_last_response()`, `_sync_from_state()`, and `build_right_panel()` check `reloadable_response_id` strictly without falling back to `config.last_response_id`. Lock view-mode switching (`set_view_mode()`, `mode_segment.disabled`, `_on_mode_change()`) while processing, submitting, or reloading. Commit chain state (`last_response_id`, `last_response_model`, `_last_sent_developer_prompt`, `_sent_file_ids`) only on `response.completed`; roll back on error or cancel. On disconnect, never issue a new billed request—guide the user to cancellable zero-cost reload (`ai_replace` in-place replacement) or emit a no-retry error.
 - **Secret Exclusion in Packaging**: `build.py::find_forbidden_package_files()` and `package_msix.py` (`validate_staging_layout` / `validate_msix_archive`) reject `.secret.key`, `config.json`, `.env`, `.env.*`, `*.log`, `*.pfx`, `*.p12`, `*.pem` (except `_internal/certifi/cacert.pem`), `*.key`, `*.pyc`, and `__pycache__`.
+- **Inno Setup Install/Uninstall Storage Contract**: `[InstallDelete]` in `installer.iss` cleans only `{app}\_internal` so version upgrades preserve `%LOCALAPPDATA%\BottiLLC\SyukatsuSupport\config.json` and `.secret.key`, while `[UninstallDelete]` deletes `{app}`, `{localappdata}\BottiLLC\SyukatsuSupport`, `{localappdata}\BottiLLC` (`dirifempty`), and legacy `{localappdata}\SYUKATSU_Support` (enforced by `tests/test_packaging.py`).
 - **MSIX Release Strictness**: `.github/workflows/build-msix.yml` runs `--strict-identity`, rejecting placeholder/empty `Identity`/`Publisher`/`PublisherDisplayName` values and missing `MakePri.exe`.
 - **No Backup Subsystem**: Do not introduce `backup_manager.py`, ZIP backups, or backup UI controls (`AGENTS.md` §1).
 
