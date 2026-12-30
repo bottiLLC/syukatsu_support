@@ -177,38 +177,33 @@ class RAGManagerDialog:
             maybe_task.add_done_callback(self._active_tasks.discard)
 
     def _cancel_active_tasks(self) -> None:
-        """追跡中の非同期タスクをキャンセルし、開いている子ダイアログを overlay から除去します。"""
+        """追跡中の非同期タスクをキャンセルし、開いている子ダイアログを閉じます。"""
         for task in list(self._active_tasks):
             if not task.done():
                 task.cancel()
         self._active_tasks.clear()
+        closed_any = False
         for modal in list(self._open_sub_dialogs):
             modal.open = False
-            if modal in self.page.overlay:
-                self.page.overlay.remove(modal)
+            closed_any = True
         self._open_sub_dialogs.clear()
+        if closed_any:
+            self.page.update()
 
     def _on_sub_dialog_dismiss(self, modal: ft.AlertDialog) -> None:
-        """子ダイアログが ESC 等で閉じられた際に overlay から除去します。"""
+        """子ダイアログが閉じられた際に追跡セットから除去します。"""
         self._open_sub_dialogs.discard(modal)
-        if modal in self.page.overlay:
-            self.page.overlay.remove(modal)
-            self.page.update()
 
     def _open_sub_dialog(self, modal: ft.AlertDialog) -> None:
         """子ダイアログに on_dismiss を設定して表示します。"""
         modal.on_dismiss = lambda _ev, m=modal: self._on_sub_dialog_dismiss(m)
         self._open_sub_dialogs.add(modal)
-        self.page.overlay.append(modal)
-        modal.open = True
-        self.page.update()
+        self.page.show_dialog(modal)
 
     def _close_sub_dialog(self, modal: ft.AlertDialog) -> None:
-        """子ダイアログを閉じて overlay から除去します。"""
+        """子ダイアログを閉じます（コントロールツリーからの除去は Flet の dismiss 完了時に自動実行されます）。"""
         self._open_sub_dialogs.discard(modal)
         modal.open = False
-        if modal in self.page.overlay:
-            self.page.overlay.remove(modal)
         self.page.update()
 
     def _notify_closed_once(self) -> None:
@@ -222,8 +217,6 @@ class RAGManagerDialog:
         """モーダルが閉じられた際のクリーンアップと親画面更新。"""
         self._is_closed = True
         self._cancel_active_tasks()
-        if self.dialog in self.page.overlay:
-            self.page.overlay.remove(self.dialog)
         self._notify_closed_once()
 
     def _close_dialog(self, _e: ft.Event[ft.IconButton]) -> None:
@@ -231,8 +224,6 @@ class RAGManagerDialog:
         self._is_closed = True
         self._cancel_active_tasks()
         self.dialog.open = False
-        if self.dialog in self.page.overlay:
-            self.page.overlay.remove(self.dialog)
         self.page.update()
         self._notify_closed_once()
 
@@ -240,9 +231,7 @@ class RAGManagerDialog:
         """モーダルを表示して初期ストア一覧をロードします。"""
         self._is_closed = False
         self._closed_notified = False
-        self.page.overlay.append(self.dialog)
-        self.dialog.open = True
-        self.page.update()
+        self.page.show_dialog(self.dialog)
         await self.refresh_stores()
 
     async def _on_refresh_click(self, _e: ft.Event[ft.IconButton]) -> None:

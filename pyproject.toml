@@ -12,8 +12,8 @@ dependencies = [
     "cryptography",
     "tenacity",
     "structlog>=25.5.0",
-    "flet==1.1.4",
-    "flet-desktop==1.1.4",
+    "flet==1.2.2",
+    "flet-desktop==1.2.2",
     "python-docx>=1.2.0",
 ]
 

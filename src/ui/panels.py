@@ -134,7 +134,7 @@ def build_appbar(
                 icon=ft.Icon(ft.Icons.TUNE),
             ),
         ],
-        selected=[view_mode.value],
+        selected={view_mode.value},
         allow_multiple_selection=False,
         on_change=on_mode_change,
     )

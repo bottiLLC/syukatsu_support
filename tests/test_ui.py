@@ -28,6 +28,18 @@ from src.state import AppState
 from src.ui import SyukatsuSupportApp
 
 
+def _attach_dialog_tracker(page: MagicMock) -> list[ft.AlertDialog]:
+    """page.show_dialog の呼び出しを追跡し、open=True を設定してリストへ記録するテストヘルパー。"""
+    shown: list[ft.AlertDialog] = []
+
+    def fake_show_dialog(dlg: ft.AlertDialog) -> None:
+        dlg.open = True
+        shown.append(dlg)
+
+    page.show_dialog.side_effect = fake_show_dialog
+    return shown
+
+
 @pytest.mark.asyncio
 async def test_ui_segmented_button_serialization_integrity() -> None:
     """SegmentedButtonのselectedプロパティがmsgpackで正常にシリアライズ可能であることを検証します。"""
@@ -41,9 +53,9 @@ async def test_ui_segmented_button_serialization_integrity() -> None:
     # AppBar タイトルの検証
     assert page.appbar.title.value == "SYUKATSU Support（Powered by gpt-6.2-sol）"
 
-    # 1. 初期構築時の selected が list[str] であることの検証
-    assert isinstance(app.mode_segment.selected, list)
-    assert app.mode_segment.selected == [ViewMode.SIMPLE.value]
+    # 1. 初期構築時の selected が set[str] であることの検証 (Flet 1.2+)
+    assert isinstance(app.mode_segment.selected, set)
+    assert app.mode_segment.selected == {ViewMode.SIMPLE.value}
 
     # 2. msgpack パッキングが例外なく完了することの検証
     packed_initial = msgpack.packb(
@@ -53,10 +65,10 @@ async def test_ui_segmented_button_serialization_integrity() -> None:
     assert isinstance(packed_initial, bytes)
     assert len(packed_initial) > 0
 
-    # 3. state との同期後も list[str] が保持されシリアライズ可能であることの検証
+    # 3. state との同期後も set[str] が保持されシリアライズ可能であることの検証
     await state.set_view_mode(ViewMode.ADVANCED)
-    assert isinstance(app.mode_segment.selected, list)
-    assert app.mode_segment.selected == [ViewMode.ADVANCED.value]
+    assert isinstance(app.mode_segment.selected, set)
+    assert app.mode_segment.selected == {ViewMode.ADVANCED.value}
 
     packed_updated = msgpack.packb(
         ["patchControl", app.mode_segment],
@@ -104,13 +116,15 @@ async def test_ui_api_key_dialog_horizontal_and_compact() -> None:
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     state = AppState()
     app = SyukatsuSupportApp(page, state)
 
     await app._on_open_api_key_dialog(MagicMock())
-    assert len(page.overlay) == 1
-    dlg = page.overlay[0]
+    assert len(shown) == 1
+    assert page.overlay == []
+    dlg = shown[0]
     assert isinstance(dlg, ft.AlertDialog)
 
     # content は横幅指定された Container であること
@@ -234,6 +248,7 @@ async def test_ui_about_dialog_contains_privacy_and_license() -> None:
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     state = AppState()
     app = SyukatsuSupportApp(page, state)
@@ -242,8 +257,9 @@ async def test_ui_about_dialog_contains_privacy_and_license() -> None:
     assert info_btn.icon == ft.Icons.INFO_OUTLINE
     app._on_open_about(MagicMock())
 
-    assert len(page.overlay) == 1
-    dlg = page.overlay[0]
+    assert len(shown) == 1
+    assert page.overlay == []
+    dlg = shown[0]
     assert isinstance(dlg, ft.AlertDialog)
     assert isinstance(dlg.content, ft.Container)
     col = dlg.content.content
@@ -285,6 +301,7 @@ async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     state = AppState()
     app = SyukatsuSupportApp(page, state)
@@ -301,8 +318,9 @@ async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
     # 承認前は UI の reasoning_combo と State を変更しないこと
     assert app.reasoning_combo.value == "none"
     assert state.config.model == "gpt-6.1-terra"
-    assert len(page.overlay) == 1
-    dlg = page.overlay[0]
+    assert len(shown) == 1
+    assert page.overlay == []
+    dlg = shown[0]
     assert isinstance(dlg, ft.AlertDialog)
     assert isinstance(dlg.content, ft.Text)
     assert "gpt-6.3-astra" in dlg.content.value
@@ -314,18 +332,18 @@ async def test_ui_model_change_terra_none_and_astra_dialog_cancel() -> None:
     assert app.model_combo.value == "gpt-6.1-terra"
     assert state.config.model == "gpt-6.1-terra"
     assert dlg.open is False
-    assert dlg not in page.overlay
+    assert page.overlay == []
 
     # on_dismiss でも変更前モデル・推論強度が復元されること
     app.model_combo.value = "gpt-6.3-astra"
     await app._on_model_change(MagicMock())
-    dlg2 = page.overlay[0]
+    dlg2 = shown[-1]
     assert isinstance(dlg2, ft.AlertDialog)
     assert callable(dlg2.on_dismiss)
     dlg2.on_dismiss(MagicMock())  # type: ignore[call-arg]
     assert app.model_combo.value == "gpt-6.1-terra"
     assert state.config.model == "gpt-6.1-terra"
-    assert dlg2 not in page.overlay
+    assert page.overlay == []
 
 
 @pytest.mark.asyncio
@@ -458,6 +476,7 @@ async def test_high_cost_model_dialog_is_modal_and_waits_for_confirmation() -> N
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     state = AppState()
     state.config.model = "gpt-6.2-sol"
@@ -466,8 +485,9 @@ async def test_high_cost_model_dialog_is_modal_and_waits_for_confirmation() -> N
     app.model_combo.value = "gpt-6.3-astra"
     await app._on_model_change(MagicMock())
 
-    assert len(page.overlay) == 1
-    dlg = page.overlay[0]
+    assert len(shown) == 1
+    assert page.overlay == []
+    dlg = shown[0]
     assert isinstance(dlg, ft.AlertDialog)
     assert dlg.modal is True
     assert state.config.model == "gpt-6.2-sol"
@@ -504,7 +524,7 @@ async def test_ui_ai_replace_after_info_replaces_in_place_and_reloadable_enables
 async def test_ui_modal_on_dismiss_rag_reentrancy_and_window_close_shutdown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """全モーダルの on_dismiss による overlay 除去、RAG 多重起動ガード、ウィンドウクローズ時の shutdown 呼出を検証します。"""
+    """全モーダルが page.show_dialog で開かれ overlay を使わないこと、RAG 多重起動ガード、ウィンドウクローズ時の shutdown 呼出を検証します。"""
     from src.ui.dialogs import (
         open_about_dialog,
         open_api_key_dialog,
@@ -515,6 +535,7 @@ async def test_ui_modal_on_dismiss_rag_reentrancy_and_window_close_shutdown(
     page = MagicMock(spec=ft.Page)
     page.window = MagicMock()
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     for dlg in (
         open_api_key_dialog(page, "sk-1", on_save=AsyncMock(), on_validation_error=AsyncMock()),
@@ -522,10 +543,9 @@ async def test_ui_modal_on_dismiss_rag_reentrancy_and_window_close_shutdown(
         open_save_format_dialog(page, on_select_format=AsyncMock()),
         open_about_dialog(page),
     ):
-        assert dlg in page.overlay
-        assert callable(dlg.on_dismiss)
-        dlg.on_dismiss(MagicMock())  # type: ignore[call-arg]
-        assert dlg not in page.overlay
+        assert dlg in shown
+        assert dlg.open is True
+        assert page.overlay == []
 
     state = AppState()
     state.config.api_key = "sk-test-key"
@@ -910,7 +930,7 @@ async def test_ui_on_mode_change_resets_ai_message_refs_and_chain() -> None:
     app.current_ai_message = marker
     app.last_ai_message = marker
 
-    app.mode_segment.selected = [ViewMode.ADVANCED.value]
+    app.mode_segment.selected = {ViewMode.ADVANCED.value}
     await app._on_mode_change(MagicMock())
 
     assert state.config.view_mode == ViewMode.ADVANCED
@@ -989,19 +1009,19 @@ async def test_ui_mode_segment_disabled_and_mode_change_guarded_during_processin
     await app._sync_from_state()
     assert app.mode_segment.disabled is True
 
-    app.mode_segment.selected = [ViewMode.ADVANCED.value]
+    app.mode_segment.selected = {ViewMode.ADVANCED.value}
     await app._on_mode_change(MagicMock())
     assert state.config.view_mode == ViewMode.SIMPLE
-    assert app.mode_segment.selected == [ViewMode.SIMPLE.value]
+    assert app.mode_segment.selected == {ViewMode.SIMPLE.value}
     assert app.current_ai_message is marker
     assert app.last_ai_message is marker
 
     state.is_processing = False
     app._pending_submit = True
-    app.mode_segment.selected = [ViewMode.ADVANCED.value]
+    app.mode_segment.selected = {ViewMode.ADVANCED.value}
     await app._on_mode_change(MagicMock())
     assert state.config.view_mode == ViewMode.SIMPLE
-    assert app.mode_segment.selected == [ViewMode.SIMPLE.value]
+    assert app.mode_segment.selected == {ViewMode.SIMPLE.value}
     assert app.current_ai_message is marker
     assert app.last_ai_message is marker
 
@@ -1062,3 +1082,77 @@ async def test_ui_simple_actions_row_and_store_window_bounds() -> None:
     assert app.btn_preset_finance in step4_col.controls
     assert app.btn_preset_human_capital in step4_col.controls
     assert app.btn_preset_entry_sheet in step4_col.controls
+
+
+@pytest.mark.asyncio
+async def test_ui_save_format_and_completion_dialogs_close_via_show_dialog_lifecycle() -> None:
+    """レポート保存形式選択→保存完了OKの一連のフローが overlay を使わず show_dialog + open=False + update() で閉じることを検証します。"""
+    from src.ui.dialogs import open_info_or_error_dialog, open_save_format_dialog
+
+    page = MagicMock(spec=ft.Page)
+    page.window = MagicMock()
+    page.overlay = []
+    shown = _attach_dialog_tracker(page)
+
+    selected: list[str] = []
+
+    async def on_select(fmt: str) -> None:
+        selected.append(fmt)
+
+    fmt_dlg = open_save_format_dialog(page, on_select_format=on_select)
+    assert shown == [fmt_dlg]
+    assert fmt_dlg.open is True
+    assert page.overlay == []
+
+    txt_btn = next(a for a in fmt_dlg.actions if isinstance(a, ft.Button) and "テキスト" in str(a.content))
+    assert callable(txt_btn.on_click)
+    page.update.reset_mock()
+    txt_btn.on_click(MagicMock())  # type: ignore[call-arg]
+    assert fmt_dlg.open is False
+    page.update.assert_called_once()
+    assert page.overlay == []
+    page.run_task.assert_called_once_with(on_select, "txt")
+
+    info_dlg = open_info_or_error_dialog(page, "保存完了", "テキストレポートを保存しました。")
+    assert shown == [fmt_dlg, info_dlg]
+    assert info_dlg.open is True
+    assert page.overlay == []
+
+    ok_btn = next(a for a in info_dlg.actions if isinstance(a, ft.TextButton) and a.content == "OK")
+    assert callable(ok_btn.on_click)
+    page.update.reset_mock()
+    ok_btn.on_click(MagicMock())
+    assert info_dlg.open is False
+    page.update.assert_called_once()
+    assert page.overlay == []
+
+
+@pytest.mark.asyncio
+async def test_flet_show_dialog_keeps_mounted_until_dismiss() -> None:
+    """Flet の BasePage.show_dialog が open=False 時点では _dialogs に保持し、dismiss 完了後に自動除去する契約を検証します。"""
+    import flet.controls.base_page as bp
+
+    dummy_page = MagicMock(spec=ft.Page)
+    dummy_page._dialogs = bp.Dialogs()
+    dummy_page._prepare_dialog = lambda d: bp.BasePage._prepare_dialog(dummy_page, d)
+    dummy_page._set_dialog_parent = lambda d: bp.BasePage._set_dialog_parent(dummy_page, d)
+    dummy_page._get_original_dialog_on_dismiss = lambda d: bp.BasePage._get_original_dialog_on_dismiss(dummy_page, d)
+    dummy_page._wrap_dialog_on_dismiss = lambda d: bp.BasePage._wrap_dialog_on_dismiss(dummy_page, d)
+    dummy_page._restore_dialog_on_dismiss = lambda d: bp.BasePage._restore_dialog_on_dismiss(dummy_page, d)
+    dummy_page._remove_dialog = lambda d: bp.BasePage._remove_dialog(dummy_page, d)
+    dummy_page._dialogs._internal_update = MagicMock()
+    dummy_page.show_dialog = lambda d: bp.BasePage.show_dialog(dummy_page, d)
+
+    dlg = ft.AlertDialog(modal=True, title=ft.Text("Test"), content=ft.Text("Body"))
+    dummy_page.show_dialog(dlg)
+    assert dlg in dummy_page._dialogs.controls
+    assert dlg.open is True
+
+    # open=False にした時点では Flutter の dismiss 通知前にツリーから消えないこと
+    dlg.open = False
+    assert dlg in dummy_page._dialogs.controls
+
+    # Flutter からの dismiss 通知後に _dialogs.controls から除去されること
+    assert callable(dlg.on_dismiss)
+    await dlg.on_dismiss(MagicMock(data=None))  # type: ignore[call-arg]
+    assert dlg not in dummy_page._dialogs.controls

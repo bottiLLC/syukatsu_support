@@ -230,7 +230,7 @@ class SyukatsuSupportApp:
     async def _on_mode_change(self, _e: ft.Event[ft.SegmentedButton]) -> None:
         """AppBarのセグメントボタンによるモード切り替えを処理します。"""
         if self.state.is_processing or self._pending_submit or self._pending_reload:
-            self.mode_segment.selected = [self.state.config.view_mode.value]
+            self.mode_segment.selected = {self.state.config.view_mode.value}
             self.page.update()
             return
         if not self.mode_segment.selected:
@@ -308,7 +308,7 @@ class SyukatsuSupportApp:
         is_proc = self.state.is_processing
         current_mode = self.state.config.view_mode
 
-        self.mode_segment.selected = [current_mode.value]
+        self.mode_segment.selected = {current_mode.value}
         self.mode_segment.disabled = is_proc
         if current_mode == ViewMode.SIMPLE:
             self.left_panel_container.content = self.simple_panel

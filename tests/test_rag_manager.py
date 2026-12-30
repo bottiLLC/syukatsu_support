@@ -26,11 +26,24 @@ import pytest
 from src.rag_ui import RAGManagerDialog, show_rag_manager
 
 
+def _attach_dialog_tracker(page: MagicMock) -> list[ft.AlertDialog]:
+    """page.show_dialog の呼び出しを追跡し、open=True を設定してリストへ記録するテストヘルパー。"""
+    shown: list[ft.AlertDialog] = []
+
+    def fake_show_dialog(dlg: ft.AlertDialog) -> None:
+        dlg.open = True
+        shown.append(dlg)
+
+    page.show_dialog.side_effect = fake_show_dialog
+    return shown
+
+
 @pytest.mark.asyncio
 async def test_rag_manager_loads_stores_and_updates_buttons() -> None:
     """RAGManagerDialog が Vector Store 一覧をロードし、未選択時は操作ボタンを無効化することを検証します。"""
     page = MagicMock(spec=ft.Page)
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     store = SimpleNamespace(
         id="vs_123",
@@ -45,9 +58,10 @@ async def test_rag_manager_loads_stores_and_updates_buttons() -> None:
 
     await show_rag_manager(page, rag_usecase)
 
-    assert len(page.overlay) == 1
-    assert isinstance(page.overlay[0], ft.AlertDialog)
-    assert page.overlay[0].open is True
+    assert len(shown) == 1
+    assert page.overlay == []
+    assert isinstance(shown[0], ft.AlertDialog)
+    assert shown[0].open is True
     rag_usecase.list_vector_stores.assert_awaited_once()
 
 
@@ -96,6 +110,7 @@ async def test_rag_manager_dialog_is_modal_and_dismiss_triggers_refresh() -> Non
     """RAG管理ダイアログがモーダルであり、閉じられた際に親画面更新コールバックが呼ばれることを検証します。"""
     page = MagicMock(spec=ft.Page)
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
     rag_usecase = MagicMock()
     rag_usecase.list_vector_stores = AsyncMock(return_value=[])
     refresh_cb = AsyncMock()
@@ -104,10 +119,11 @@ async def test_rag_manager_dialog_is_modal_and_dismiss_triggers_refresh() -> Non
     await dialog.open()
 
     assert dialog.dialog.modal is True
-    assert dialog.dialog in page.overlay
+    assert dialog.dialog in shown
+    assert page.overlay == []
 
     dialog._on_dialog_dismiss(MagicMock())
-    assert dialog.dialog not in page.overlay
+    assert dialog._is_closed is True
     page.run_task.assert_called_once_with(refresh_cb)
 
 
@@ -116,6 +132,7 @@ async def test_rag_manager_refresh_stores_syncs_file_count_and_preserves_rows_on
     """refresh_stores が選択中ストアの current_store_file_count を同期し、API エラー時は既存一覧を消去しないことを検証します。"""
     page = MagicMock(spec=ft.Page)
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
 
     def make_store(count: int) -> SimpleNamespace:
         return SimpleNamespace(
@@ -140,10 +157,12 @@ async def test_rag_manager_refresh_stores_syncs_file_count_and_preserves_rows_on
     await dialog.refresh_stores()
     assert dialog.current_store_file_count == 0
     await dialog._on_delete_store(MagicMock())
-    assert len(page.overlay) == 2
+    assert len(shown) == 2
+    assert page.overlay == []
 
     # 0 -> 1 updates guard count so deletion is blocked
-    dialog._close_sub_dialog(page.overlay[-1])
+    dialog._close_sub_dialog(shown[-1])
+    assert shown[-1].open is False
     rag_usecase.list_vector_stores = AsyncMock(return_value=[make_store(1)])
     rag_usecase.list_files_in_store = AsyncMock(return_value=[{"id": "f1", "filename": "doc.pdf", "created_at": 1}])
     await dialog.refresh_stores()
@@ -276,6 +295,7 @@ async def test_rag_manager_close_cancels_active_tasks_and_delete_file_refreshes_
 
     page = MagicMock(spec=ft.Page)
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
     rag_usecase = MagicMock()
     rag_usecase.list_vector_stores = AsyncMock(return_value=[])
     rag_usecase.list_files_in_store = AsyncMock(return_value=[])
@@ -297,12 +317,14 @@ async def test_rag_manager_close_cancels_active_tasks_and_delete_file_refreshes_
 
     sub = ft.AlertDialog(modal=True, title=ft.Text("sub"))
     dialog._open_sub_dialog(sub)
-    assert sub in page.overlay
+    assert sub in shown
+    assert page.overlay == []
 
     dialog._close_dialog(MagicMock())
     await asyncio.sleep(0.01)
     assert task.cancelled()
-    assert sub not in page.overlay
+    assert sub.open is False
+    assert sub not in dialog._open_sub_dialogs
 
     # Partial delete failure still refreshes stores
     dialog._is_closed = False
@@ -317,7 +339,7 @@ async def test_rag_manager_close_cancels_active_tasks_and_delete_file_refreshes_
     captured: list[tuple[object, tuple[object, ...]]] = []
     page.run_task = run_sync
     await dialog._on_delete_file(MagicMock())
-    dlg_confirm = page.overlay[-1]
+    dlg_confirm = shown[-1]
     assert isinstance(dlg_confirm.content, ft.Text)
     assert "OpenAIストレージ上の物理ファイル本体も削除" in str(dlg_confirm.content.value)
     assert "他のVector Store" in str(dlg_confirm.content.value)
@@ -471,6 +493,7 @@ async def test_rag_manager_store_mutation_errors_use_translate_and_mask_secrets(
     """ストア作成/改名/削除のエラー表示が translate_api_error を経由しシークレットをマスクすることを検証します。"""
     page = MagicMock(spec=ft.Page)
     page.overlay = []
+    shown = _attach_dialog_tracker(page)
     secret_err = RuntimeError("Failed with sk-proj-SECRETKEY1234567890")
     rag_usecase = MagicMock()
     rag_usecase.list_vector_stores = AsyncMock(return_value=[])
@@ -490,7 +513,8 @@ async def test_rag_manager_store_mutation_errors_use_translate_and_mask_secrets(
 
     # 1. Create store error
     await dialog._on_create_store(MagicMock())
-    dlg_c = page.overlay[-1]
+    dlg_c = shown[-1]
+    assert isinstance(dlg_c.content, ft.TextField)
     dlg_c.content.value = "NewStore"
     btn_c = next(a for a in dlg_c.actions if isinstance(a, ft.TextButton) and a.content == "作成")
     assert callable(btn_c.on_click)
@@ -502,7 +526,8 @@ async def test_rag_manager_store_mutation_errors_use_translate_and_mask_secrets(
 
     # 2. Rename store error
     await dialog._on_rename_store(MagicMock())
-    dlg_r = page.overlay[-1]
+    dlg_r = shown[-1]
+    assert isinstance(dlg_r.content, ft.TextField)
     dlg_r.content.value = "RenamedStore"
     btn_r = next(a for a in dlg_r.actions if isinstance(a, ft.TextButton) and a.content == "保存")
     assert callable(btn_r.on_click)
@@ -514,7 +539,7 @@ async def test_rag_manager_store_mutation_errors_use_translate_and_mask_secrets(
 
     # 3. Delete store error
     await dialog._on_delete_store(MagicMock())
-    dlg_d = page.overlay[-1]
+    dlg_d = shown[-1]
     btn_d = next(a for a in dlg_d.actions if isinstance(a, ft.TextButton) and a.content == "はい")
     assert callable(btn_d.on_click)
     btn_d.on_click(MagicMock())  # type: ignore[call-arg]
