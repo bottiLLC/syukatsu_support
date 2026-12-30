@@ -697,6 +697,44 @@ def test_build_spec_prefers_tracked_root_prompts_and_installer_cleans_internal()
     assert 'Type: filesandordirs; Name: "{app}\\_internal"' in iss_text
 
 
+def _parse_iss_sections(iss_text: str) -> dict[str, list[str]]:
+    """Inno Setup スクリプトをセクション名ごとの非コメント行リストへ分解します。"""
+    sections: dict[str, list[str]] = {}
+    current_section: str | None = None
+    for raw_line in iss_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            current_section = line[1:-1].strip()
+            sections.setdefault(current_section, [])
+            continue
+        if current_section is not None:
+            sections[current_section].append(line)
+    return sections
+
+
+def test_installer_uninstall_deletes_app_dir_and_config_storage() -> None:
+    """installer.iss の UninstallDelete がインストール先と設定/キー/ログ保存領域を削除し、InstallDelete は更新時に設定を保持することを検証します。"""
+    iss_text = (PROJECT_ROOT / "installer.iss").read_text(encoding="utf-8")
+    sections = _parse_iss_sections(iss_text)
+
+    assert sections.get("InstallDelete") == [
+        r'Type: filesandordirs; Name: "{app}\_internal"',
+    ]
+
+    uninstall_entries = sections.get("UninstallDelete")
+    assert uninstall_entries is not None
+    expected_entries = [
+        'Type: filesandordirs; Name: "{app}"',
+        r'Type: filesandordirs; Name: "{localappdata}\BottiLLC\SyukatsuSupport"',
+        r'Type: dirifempty; Name: "{localappdata}\BottiLLC"',
+        r'Type: filesandordirs; Name: "{localappdata}\SYUKATSU_Support"',
+    ]
+    for entry in expected_entries:
+        assert entry in uninstall_entries
+
+
 def test_ensure_utf8_stdio_prevents_cp1252_unicode_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """cp1252 標準出力でも ensure_utf8_stdio() 後は日本語パブリッシャー名を UTF-8 で出力できることを検証します。"""
     import io

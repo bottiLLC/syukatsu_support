@@ -56,3 +56,9 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\BottiLLC\SyukatsuSupport"
+Type: dirifempty; Name: "{localappdata}\BottiLLC"
+Type: filesandordirs; Name: "{localappdata}\SYUKATSU_Support"
