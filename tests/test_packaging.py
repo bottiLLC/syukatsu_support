@@ -695,3 +695,23 @@ def test_build_spec_prefers_tracked_root_prompts_and_installer_cleans_internal()
     iss_text = (PROJECT_ROOT / "installer.iss").read_text(encoding="utf-8")
     assert "[InstallDelete]" in iss_text
     assert 'Type: filesandordirs; Name: "{app}\\_internal"' in iss_text
+
+
+def test_ensure_utf8_stdio_prevents_cp1252_unicode_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """cp1252 標準出力でも ensure_utf8_stdio() 後は日本語パブリッシャー名を UTF-8 で出力できることを検証します。"""
+    import io
+    import sys
+
+    buffer = io.BytesIO()
+    stream = io.TextIOWrapper(buffer, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    with pytest.raises(UnicodeEncodeError):
+        stream.write("合同会社ぼっち")
+
+    build.ensure_utf8_stdio()
+    assert stream.encoding.lower().replace("-", "") == "utf8"
+
+    stream.write("[INFO] Manifest Identity: Display=合同会社ぼっち\n")
+    stream.flush()
+    assert "合同会社ぼっち".encode() in buffer.getvalue()

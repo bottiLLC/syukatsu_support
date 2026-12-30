@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -295,8 +296,18 @@ def extract_pe_rt_manifest(pe_path: Path) -> bytes:
     return data[data_off : data_off + data_size]
 
 
+def ensure_utf8_stdio() -> None:
+    """英語ロケール Windows CI (cp1252) 等でも日本語ログ出力で UnicodeEncodeError を起こさないよう UTF-8 へ再設定します。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            with contextlib.suppress(AttributeError, OSError, ValueError):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> None:
     """PyInstaller (--onedir) を使用して実行可能バイナリ群の自動ビルドと検証を実行します。"""
+    ensure_utf8_stdio()
     project_dir = Path(__file__).resolve().parent
     spec_file = project_dir / "build_exe.spec"
     dist_bundle_dir = project_dir / "dist" / "syukatsu-support"

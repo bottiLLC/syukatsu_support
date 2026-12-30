@@ -319,6 +319,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     """Windows Store 向け MSIX パッケージの作成およびステージングを実行します。"""
+    build.ensure_utf8_stdio()
     args = parse_args(argv)
     project_dir = Path(__file__).resolve().parent
     dist_dir = project_dir / "dist"
