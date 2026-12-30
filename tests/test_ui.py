@@ -973,6 +973,18 @@ async def test_ui_simple_panel_four_steps_and_target_role_sync() -> None:
     step4_title = step4_col.controls[0]
     assert isinstance(step4_title, ft.Text)
     assert step4_title.value == "STEP 4: 分析する観点を選択（ワンクリックで実行）"
+    step4_desc = step4_col.controls[1]
+    assert isinstance(step4_desc, ft.Text)
+    assert (
+        step4_desc.value
+        == "有報に加えて、ESの内容をAIに入力する場合は詳細(カスタム)モードでリクエスト入力欄に入力してください。"
+    )
+    assert not any(
+        isinstance(c, ft.Text)
+        and c.value is not None
+        and "ボタンを押すと、AIが有報を精読し自動でレポートを生成します。" in c.value
+        for c in step4_col.controls
+    )
 
     mock_event = MagicMock()
     mock_event.control = MagicMock(value="法人営業")

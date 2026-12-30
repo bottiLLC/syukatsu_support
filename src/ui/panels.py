@@ -357,7 +357,7 @@ def build_simple_panel(
                         color=ft.Colors.BLUE_900,
                     ),
                     ft.Text(
-                        "ボタンを押すと、AIが有報を精読し自動でレポートを生成します。",
+                        "有報に加えて、ESの内容をAIに入力する場合は詳細(カスタム)モードでリクエスト入力欄に入力してください。",
                         size=11,
                         color=ft.Colors.GREY_600,
                     ),
